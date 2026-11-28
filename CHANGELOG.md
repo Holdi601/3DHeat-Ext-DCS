@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0
+
+- Theatres exported before as areas (`level --around`: `<theatre>/r1/...`, `hybrid/<theatre>_...`, also under
+  the theatre's level name, `GermanyCW` for GermanyColdWar) are no longer shown as new: they are known, made
+  before the extract record (`outdated`). Airbase layouts alone do not count as an exported theatre.
+- Exporting a theatre keeps a layouts file already there (before, it was written again, and with it the layouts
+  of every area level of the theatre); the layouts of Sinai, GermanyColdWar and MarianasWWII (`SinaiMap`,
+  `GermanyCW`, `MarianaIslandsWWII`) are among the files the export reports.
+- The window and `status` know the catalogue and the model pack as content of their own: a new module (its
+  `entry.lua`) marks them, and the aircraft, units and weapons an install has that the catalogue lacks are
+  listed (when the 3DHeat extractor kit with new-content detection is in).
+
 ## 0.6.0
 
 - Its own icon: the 3DHeat cube with a text badge for its game (letters in 3DHeat's colours), as the

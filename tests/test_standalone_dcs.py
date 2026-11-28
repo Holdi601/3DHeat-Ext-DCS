@@ -65,3 +65,84 @@ def test_install_that_gains_a_theatre(dcs, tmp_path, capsys):
     synth.theatre(dcs, name="Bravo")
     states = {m["id"]: m["state"] for m in status(capsys)["maps"]}
     assert states == {"Alpha": "current", "Bravo": "new"}
+
+
+def test_area_levels_made_before_the_manifest_are_not_new(dcs, tmp_path, capsys):
+    # Area levels (`level --around`) of an earlier run: the theatre is extracted, untracked -> outdated, not new.
+    out = tmp_path / "levels" / "dcs"
+    (out / "Alpha" / "r1").mkdir(parents=True)
+    (out / "Alpha" / "r1" / "Alpha-r1.glb").write_bytes(b"glTF")
+    (out / "Alpha.layouts.json").write_text("{}", encoding="utf-8")
+    assert {m["id"]: m["state"] for m in status(capsys)["maps"]} == {"Alpha": "outdated"}
+
+
+def test_layouts_alone_and_level_ids(dcs, tmp_path):
+    from heat3d_ext_dcs.standalone_spec import _existing, _level_id
+
+    out = tmp_path / "levels" / "dcs"
+    out.mkdir(parents=True)
+    (out / "Alpha.layouts.json").write_text("{}", encoding="utf-8")
+    m = SPEC.games[0].maps(dcs)[0]
+    assert not [p for p in _existing(out, m) if p.exists()]  # airbase layouts alone are no level
+    assert _level_id("GermanyColdWar") == "GermanyCW" and _level_id("Sinai") == "SinaiMap"
+    (out / "hybrid").mkdir()
+    (out / "hybrid" / "Alpha_Town.glb").write_bytes(b"glTF")
+    assert [p.name for p in _existing(out, m) if p.exists()] == ["Alpha_Town.glb"]
+
+
+def test_extract_keeps_a_layouts_file_already_there(dcs, tmp_path, monkeypatch):
+    from heat3d_ext_dcs import cli
+    from heat3d_ext_dcs.standalone_spec import _extract
+
+    out = tmp_path / "levels" / "dcs"
+    out.mkdir(parents=True)
+    keep = out / "Alpha.layouts.json"
+    keep.write_text('{"kept": true}', encoding="utf-8")
+    calls = []
+    real = cli.main
+
+    def spy(argv):
+        calls.append(argv[0])
+        return real(argv)
+
+    monkeypatch.setattr(cli, "main", spy)
+    files = _extract(dcs, SPEC.games[0].maps(dcs)[0], out, lambda m: None)
+    assert calls == ["level"] and keep.read_text(encoding="utf-8") == '{"kept": true}'
+    assert {p.name for p in files} == {"Alpha.glb", "Alpha.json", "Alpha.layouts.json"}
+
+
+def test_content_hooks_on_an_install_with_modules(tmp_path, monkeypatch):
+    import test_ranges
+    from heat3d_ext_dcs import standalone_spec as sp
+
+    root = test_ranges.install.__wrapped__(tmp_path, monkeypatch) if hasattr(test_ranges.install, "__wrapped__") \
+        else None
+    if root is None:  # the fixture's body, without pytest's fixture call
+        root = tmp_path / "DCS"
+        (root / "Mods" / "terrains").mkdir(parents=True)
+        for rel, text in (("Scripts/Database/wsTypes.lua", test_ranges.WSTYPES),
+                          ("CoreMods/tech/TestPack/entry.lua", test_ranges.PACK_ENTRY),
+                          ("CoreMods/tech/TestPack/Database/sensors.lua", test_ranges.SENSORS),
+                          ("CoreMods/tech/TestPack/Database/weapons.lua", test_ranges.WEAPONS),
+                          ("CoreMods/tech/TestPack/Database/units.lua", test_ranges.UNITS),
+                          ("CoreMods/tech/TestPack/Database/vehicles/test_sam.lua", test_ranges.VEHICLE),
+                          ("CoreMods/aircraft/TestJet/entry.lua", test_ranges.JET_ENTRY)):
+            test_ranges._write(root, rel, text)
+    monkeypatch.setattr(sp, "_extra", lambda: [])
+    contents = sp._contents(root)
+    assert [(c.id, c.kind) for c in contents] == [("catalog", "catalog"), ("models", "models")]
+    assert {p.name for p in contents[0].sources} == {"entry.lua", "wsTypes.lua"} and len(contents[0].sources) == 3
+    items = sp._catalog_items(root)
+    assert "TestJet_A" in items["vehicle"] and "TEST_SAM_LN" in items["vehicle"] and "local-dcs-test-aam" in items["weapon"]
+
+    # A new module: one more entry.lua, its unit among the install's items.
+    test_ranges._write(root, "Mods/aircraft/NewJet/entry.lua",
+                       'declare_plugin("New Jet", {})\nadd_aircraft({ Name = "NewJet_B", DisplayName = _("New Jet B") })\n')
+    assert len(sp._contents(root)[0].sources) == 4 and "NewJet_B" in sp._catalog_items(root)["vehicle"]
+
+    out = tmp_path / "levels" / "dcs"
+    monkeypatch.setattr("heat3d_ext_dcs.update.startup", lambda *a, **k: None)
+    files = sp._extract_content(root, contents[0], out, lambda m: None)
+    doc = json.loads((out / "catalog.json").read_text(encoding="utf-8"))
+    assert files == [out / "catalog.json"] and any(i["id"] == "NewJet_B" for i in doc["items"])
+    assert [p.name for p in sp._existing(out, contents[0]) if p.exists()] == ["catalog.json"]
