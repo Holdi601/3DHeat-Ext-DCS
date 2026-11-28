@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -68,11 +69,16 @@ def test_install_that_gains_a_theatre(dcs, tmp_path, capsys):
 
 
 def test_area_levels_made_before_the_manifest_are_not_new(dcs, tmp_path, capsys):
-    # Area levels (`level --around`) of an earlier run: the theatre is extracted, untracked -> outdated, not new.
+    # Area levels (`level --around`) of an earlier run: the theatre is extracted, untracked, not new. Newer than
+    # the game files it is current (and said to be untracked), older outdated.
     out = tmp_path / "levels" / "dcs"
     (out / "Alpha" / "r1").mkdir(parents=True)
-    (out / "Alpha" / "r1" / "Alpha-r1.glb").write_bytes(b"glTF")
+    glb = out / "Alpha" / "r1" / "Alpha-r1.glb"
+    glb.write_bytes(b"glTF")
     (out / "Alpha.layouts.json").write_text("{}", encoding="utf-8")
+    maps = status(capsys)["maps"]
+    assert [(m["id"], m["state"], m.get("untracked")) for m in maps] == [("Alpha", "current", True)]
+    os.utime(glb, (1, 1))
     assert {m["id"]: m["state"] for m in status(capsys)["maps"]} == {"Alpha": "outdated"}
 
 
