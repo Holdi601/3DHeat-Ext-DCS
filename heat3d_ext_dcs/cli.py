@@ -29,6 +29,9 @@ from .surface5 import FormatError, Surface5
 
 #: Above this many vertices to read, a whole-map export asks for --cell, a region or --force.
 LARGE = 30_000_000
+#: A level past the 4 GiB one .glb holds is thinned to this cell first (metres), then doubled up to MAX_CELL.
+THIN_FIRST = 50.0
+MAX_CELL = 400.0
 
 
 def _dcs(args) -> Path | None:
@@ -93,41 +96,64 @@ def cmd_level(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    try:
-        with Surface5(t.surface) as s:
-            need = estimate_vertices(s, region)
-            if need > LARGE and not args.cell and not args.force:
-                print(
-                    f"{t.name}: {need / 1e6:.0f} M vertices to read for the whole map at full detail; "
-                    "pick a region (--around LAT LON KM or --bounds), thin it (--cell 50), or --force",
-                    file=sys.stderr,
-                )
-                return 1
-            last = [0.0]
-
-            def progress(i: int, n: int) -> None:
-                now = time.monotonic()
-                if now - last[0] > 5 or i == n:
-                    last[0] = now
-                    print(f"  tile {i} of {n}", flush=True)
-
-            level = build(s, name, region=region, cell=args.cell, seabed=args.seabed, water=not args.no_water,
-                          progress=progress)
-    except FormatError as e:
-        print(f"{t.name}: not readable: {e}", file=sys.stderr)
-        return 1
-    if not level.triangle_count:
-        print(f"{t.name}: nothing inside the region", file=sys.stderr)
-        return 1
     built = None
     if t.scene is not None and not args.no_buildings:
         try:
             built = _buildings(t.scene, region)
         except (FormatError, OSError, struct.error) as e:
             print(f"{t.name}: buildings not read: {e}", file=sys.stderr)
-    parts = level.parts()
-    if built is not None and len(built["rows"]):
-        parts.append((f"structure:{name}", built["prims"]))
+    structure = [(f"structure:{name}", built["prims"])] if built is not None and len(built["rows"]) else []
+    # One .glb holds at most 4 GiB. A theatre past that is thinned further (the cell doubled, up to
+    # MAX_CELL), keeping its buildings; where the buildings alone fill most of it, or the coarsest
+    # ground still does not fit with them, they are left out of the .glb (still listed in the .json).
+    cell = args.cell
+    buildings_in = bool(structure)
+    while True:
+        try:
+            with Surface5(t.surface) as s:
+                need = estimate_vertices(s, region)
+                if need > LARGE and not cell and not args.force:
+                    print(
+                        f"{t.name}: {need / 1e6:.0f} M vertices to read for the whole map at full detail; "
+                        "pick a region (--around LAT LON KM or --bounds), thin it (--cell 50), or --force",
+                        file=sys.stderr,
+                    )
+                    return 1
+                last = [0.0]
+
+                def progress(i: int, n: int) -> None:
+                    now = time.monotonic()
+                    if now - last[0] > 5 or i == n:
+                        last[0] = now
+                        print(f"  tile {i} of {n}", flush=True)
+
+                level = build(s, name, region=region, cell=cell, seabed=args.seabed, water=not args.no_water,
+                              progress=progress)
+        except FormatError as e:
+            print(f"{t.name}: not readable: {e}", file=sys.stderr)
+            return 1
+        if not level.triangle_count:
+            print(f"{t.name}: nothing inside the region", file=sys.stderr)
+            return 1
+        ground = level.parts()
+        if glb.size(ground + structure) <= glb.LIMIT:
+            parts = ground + structure
+            break
+        heavy = bool(structure) and glb.size(structure) > glb.LIMIT * 0.75
+        if (heavy or (cell or 0) >= MAX_CELL) and glb.size(ground) <= glb.LIMIT:
+            parts = ground
+            buildings_in = False
+            print(f"{t.name}: buildings left out of the .glb: with them it is past the 4 GiB one .glb holds",
+                  file=sys.stderr)
+            break
+        if (cell or 0) >= MAX_CELL:
+            print(f"{t.name}: past the 4 GiB one .glb holds even at {cell:g} m cells: pick a region "
+                  "(--around LAT LON KM or --bounds)", file=sys.stderr)
+            return 1
+        was = cell
+        cell = min(MAX_CELL, cell * 2 if cell else THIN_FIRST)
+        print(f"{t.name}: past the 4 GiB one .glb holds at {f'{was:g} m cells' if was else 'full detail'}; "
+              f"thinned to {cell:g} m cells", flush=True)
     path = out / f"{name}.glb"
     size = glb.write(path, parts)
 
@@ -178,7 +204,8 @@ def cmd_level(args) -> int:
         "bounds": bounds,
         "bounds_latlon": corners,
         "region": None if region is None else {"x": [region.x0, region.x1], "z": [region.z0, region.z1]},
-        "cell": args.cell,
+        "cell": cell,
+        "buildings_in_glb": buildings_in,
         "seabed": args.seabed,
         "tiles": level.tiles,
         "triangles": {"ground": sum(len(p.triangles) for p in level.ground),

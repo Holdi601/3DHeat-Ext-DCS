@@ -16,8 +16,37 @@ import numpy as np
 from .level import Primitive
 
 
+#: The most a .glb holds: its header gives the file's length in 32 bits.
+LIMIT = 2**32 - 1
+
+
+class TooLarge(ValueError):
+    """The parts make a .glb past `LIMIT`."""
+
+
+def size(parts: list[tuple[str, list[Primitive]]]) -> int:
+    """About the size of the .glb `write` makes of `parts`, in bytes, without making it: the binary
+    chunk exactly, the JSON generously (a few hundred bytes an accessor)."""
+    blob = 0
+    accessors = 0
+    for _, prims in parts:
+        for p in prims:
+            if not len(p.triangles):
+                continue
+            n = len(p.positions)
+            arrays = [n * 12, len(p.triangles) * 12] + ([n * 12] if p.colour is not None else [])
+            for a in arrays:
+                blob += -blob % 4 + a
+            accessors += len(arrays)
+    return 12 + 8 + 4096 + accessors * 300 + 8 + blob + -blob % 4
+
+
 def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator: str = "heat3d_ext_dcs") -> int:
-    """Write the .glb; returns its size in bytes."""
+    """Write the .glb; returns its size in bytes. Raises `TooLarge` before writing anything when
+    the parts do not fit one .glb."""
+    need = size(parts)
+    if need > LIMIT:
+        raise TooLarge(f"{need / 2**30:.1f} GiB: past the 4 GiB one .glb can hold")
     blob = bytearray()
     views: list[dict] = []
     accessors: list[dict] = []

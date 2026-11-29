@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A theatre too big for one .glb (4 GiB: TheChannel, Sinai, Afghanistan and Iraq with their buildings)
+  failed at the very end with "'I' format requires 0 <= number <= 4294967295". Now it is thinned further
+  (50 m cells, then doubled up to 400 m), keeping the buildings; where the buildings alone fill most of
+  it, or the coarsest ground still does not fit with them, they are left out of the .glb (still listed in
+  the .json, `buildings_in_glb: false`). The .json gives the cell used. A level that cannot fit at all
+  says so and writes no .glb.
+
 ## 0.7.0
 
 - Theatres exported before as areas (`level --around`: `<theatre>/r1/...`, `hybrid/<theatre>_...`, also under

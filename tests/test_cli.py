@@ -1,4 +1,4 @@
-"""The command line on a synthetic install."""
+﻿"""The command line on a synthetic install."""
 
 from __future__ import annotations
 
@@ -61,6 +61,75 @@ def test_too_large_asks(dcs, tmp_path, monkeypatch, capsys):
     assert cli.main(["level", "TestTheatre", "--dcs", str(dcs), "-o", str(tmp_path / "o")]) == 1
     assert "--cell" in capsys.readouterr().err
     assert cli.main(["level", "TestTheatre", "--dcs", str(dcs), "-o", str(tmp_path / "o"), "--cell", "50"]) == 0
+
+
+def test_size_is_what_write_makes(dcs, tmp_path):
+    from heat3d_ext_dcs import glb
+
+    out = tmp_path / "out"
+    assert cli.main(["level", "TestTheatre", "--dcs", str(dcs), "-o", str(out)]) == 0
+    real = (out / "TestTheatre.glb").stat().st_size
+    seen = []
+    monkey_size = glb.size
+
+    def record(parts):
+        seen.append(monkey_size(parts))
+        return seen[-1]
+
+    # The estimate is never short of the file, and not far over it either.
+    import heat3d_ext_dcs.glb as g
+
+    g.size = record
+    try:
+        assert cli.main(["level", "TestTheatre", "--dcs", str(dcs), "-o", str(tmp_path / "again")]) == 0
+    finally:
+        g.size = monkey_size
+    assert seen and real <= seen[-1] <= real + 4096 + 300 * 64
+
+
+def test_past_4_gib_is_thinned_not_failed(dcs, tmp_path, monkeypatch, capsys):
+    from heat3d_ext_dcs import glb
+
+    # The level counts as past the limit while built at full detail (the synthetic one is too small
+    # to be thinned for real): thinned to the first cell, and the .json says so.
+    cells = []
+    real_build, real_size = cli.build, glb.size
+
+    def build(*a, **k):
+        cells.append(k.get("cell"))
+        return real_build(*a, **k)
+
+    monkeypatch.setattr(cli, "build", build)
+    monkeypatch.setattr(glb, "size", lambda parts: glb.LIMIT + 1 if not cells[-1] else real_size(parts))
+    assert cli.main(["level", "TestTheatre", "--dcs", str(dcs), "-o", str(tmp_path / "thin")]) == 0
+    meta = json.loads((tmp_path / "thin" / "TestTheatre.json").read_text(encoding="utf-8"))
+    assert not cells[0] and cells[1:] == [cli.THIN_FIRST] and meta["cell"] == cli.THIN_FIRST and meta["buildings_in_glb"] is False
+    assert "thinned to 50 m cells" in capsys.readouterr().out
+    # Past it even at the coarsest cell: a clear error, no .glb written.
+    monkeypatch.setattr(glb, "size", real_size)
+    monkeypatch.setattr(glb, "LIMIT", 100)
+    monkeypatch.setattr(cli, "MAX_CELL", 100.0)
+    assert cli.main(["level", "TestTheatre", "--dcs", str(dcs), "-o", str(tmp_path / "none")]) == 1
+    assert "4 GiB" in capsys.readouterr().err
+    assert not (tmp_path / "none" / "TestTheatre.glb").exists()
+
+
+def test_write_refuses_past_the_limit(tmp_path, monkeypatch):
+    import numpy as np
+
+    from heat3d_ext_dcs import glb
+    from heat3d_ext_dcs.level import Primitive
+
+    import inspect
+
+    fields = inspect.signature(Primitive).parameters
+    kw = {"positions": np.zeros((3, 3), "f4"), "triangles": np.array([[0, 1, 2]], "u4")}
+    kw.update({k: None for k in fields if k not in kw and fields[k].default is inspect.Parameter.empty})
+    parts = [("ground:X", [Primitive(**kw)])]
+    monkeypatch.setattr(glb, "LIMIT", glb.size(parts) - 1)
+    with pytest.raises(glb.TooLarge):
+        glb.write(tmp_path / "x.glb", parts)
+    assert not (tmp_path / "x.glb").exists()
 
 
 def test_missing(dcs, tmp_path, capsys):
