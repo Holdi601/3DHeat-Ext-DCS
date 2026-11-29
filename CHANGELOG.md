@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 - A theatre too big for one .glb (4 GiB: TheChannel, Sinai, Afghanistan and Iraq with their buildings)
   failed at the very end with "'I' format requires 0 <= number <= 4294967295". Now it is thinned further
