@@ -35,28 +35,63 @@ def _tri_set(v, f):
 
 # ------------------------------------------------------------------------------------------------ level picking
 
-def test_pick_levels_takes_the_games_own_chain():
-    got = models.pick_levels([0, 5000, 5200, 3000, 400, 900, 100], lambda t: t)
-    # The full level is the first with triangles; each next one must have fewer, and at least 600 (a generic
-    # stand-in box at the end of a chain is never a level).
-    assert got == [5000, 3000, 900]
+def _plan(tris, coarse=12000):
+    """plan_levels on a list of triangle counts (finest first), as [(index, simplify to or None)]."""
+    levels = list(range(len(tris)))
+    got = models.plan_levels(iter(levels), reversed(levels), lambda i: tris[i], coarse)
+    return [(i, want) for i, want in got]
 
 
-def test_pick_levels_reads_no_further_than_it_needs():
+def test_plan_keeps_full_and_next_and_a_light_far_level():
+    # lod0 whole, lod1 the next game level, lod2 the coarsest of 600 to 8,000 triangles (the 120-triangle
+    # stand-in box at the end of the chain is never a level).
+    assert _plan([733000, 384000, 243000, 139000, 94000, 24000, 7000, 120]) == [(0, None), (1, None), (6, None)]
+
+
+def test_plan_simplifies_the_coarsest_level_when_none_is_light():
+    # F-16-like chain whose coarsest real level has 13,675 triangles: it is simplified to 8,000.
+    assert _plan([733000, 384000, 243000, 13675, 12]) == [(0, None), (1, None), (3, models.FAR_MAX)]
+
+
+def test_plan_keeps_lod1_sensible_after_a_huge_full_level():
+    # MiG-29-like: the game draws the full model far out, its next level has 2,600 triangles: lod1 is made from
+    # lod0 (12,000), lod2 is the game's own far level.
+    assert _plan([1050000, 2600]) == [(0, None), (0, 12000), (1, None)]
+    # Ships make a larger coarse level.
+    assert _plan([1050000, 2600], coarse=30000) == [(0, None), (0, 30000), (1, None)]
+
+
+def test_plan_small_and_single_level_models():
+    assert _plan([5000, 2000, 800]) == [(0, None), (1, None), (2, None)]
+    # One level only: lod1 a third of it, lod2 never more than lod1.
+    assert _plan([30000]) == [(0, None), (0, 10000), (0, 8000)]
+    assert _plan([14000]) == [(0, None), (0, 4666), (0, 4666)]
+    assert _plan([400]) == [(0, None), (0, None), (0, None)]
+    assert _plan([0, 0]) == []
+
+
+def test_plan_reads_only_what_it_needs():
     read = []
 
-    def levels():
-        for t in (9000, 4000, 2000, 1000, 500):
-            read.append(t)
-            yield t
+    class Lv:
+        def __init__(self, k, t):
+            self.k, self.t = k, t
 
-    assert models.pick_levels(levels(), lambda t: t) == [9000, 4000, 2000]
-    assert read == [9000, 4000, 2000]
+    chain = [Lv(k, t) for k, t in enumerate([90000, 40000, 20000, 9000, 5000, 100])]
 
+    def fw():
+        for lv in chain:
+            read.append(lv.k)
+            yield lv
 
-def test_pick_levels_keeps_what_the_game_has():
-    assert models.pick_levels([800, 300], lambda t: t) == [800]
-    assert models.pick_levels([], lambda t: t) == []
+    def bw():
+        for lv in reversed(chain):
+            read.append(lv.k)
+            yield lv
+
+    got = models.plan_levels(fw(), bw(), lambda lv: lv.t)
+    assert [(lv.k, w) for lv, w in got] == [(0, None), (1, None), (4, None)]
+    assert sorted(set(read)) == [0, 1, 4, 5]
 
 
 def test_chain_reads_the_lods_file(tmp_path):
@@ -160,16 +195,25 @@ def test_game_levels_are_kept_whole_and_split():
     big = _grid(300, 300)
     mid = _grid(200, 200)
     far = _grid(30, 30)
-    lods, made = levels_of([{"hull": big}, {"hull": mid}, {"hull": far}], "ground")
+    lods, made = levels_of([({"hull": big}, None), ({"hull": mid}, None), ({"hull": far}, None)], "ground")
     assert made == [False, False, False]
     assert set(lods[0]) == {"hull", "hull.2"} and set(lods[1]) == {"hull"}
     assert sum(len(f) for _, f in lods[0].values()) == len(big[1])
     assert len(lods[2]["hull"][1]) == len(far[1])
 
 
+def test_a_level_made_from_another_is_simplified():
+    v, f = _grid(60, 60)
+    full = {"hull": (v, f)}
+    lods, made = levels_of([(full, None), (full, 2000), (full, 600)], "ground")
+    assert made == [False, True, True]
+    assert len(lods[0]["hull"][1]) == len(f)
+    assert len(lods[1]["hull"][1]) <= 2000 * 1.3 and len(lods[2]["hull"][1]) <= 600 * 1.3
+
+
 def test_a_small_model_reuses_its_one_level():
     v, f = _box((0, 0, 0), (1, 1, 1))
-    lods, made = levels_of([{"hull": (v, f)}], "ground")
+    lods, made = levels_of([({"hull": (v, f)}, None)], "ground")
     assert made == [False, False, False] and all(len(lv["hull"][1]) == 12 for lv in lods)
 
 
@@ -178,8 +222,8 @@ def test_pack_writes_split_parts_with_their_joint(tmp_path):
     tv, tf = _grid(260, 260, 2.0)  # a turret over the cap: both chunks turn with it
     pack = Pack(tmp_path, "dcs", "1", "test")
     entry = pack.add("Big", {}, "ground", "mbt", pivots={"turret": [0.5, 2.0, 0.0]},
-                     levels=[("big_lod0.edm", {"hull": hull, "turret": (tv, tf)}),
-                             ("big_lod1.edm", {"hull": _grid(40, 40), "turret": _grid(20, 20, 2.0)})])
+                     levels=[("big_lod0.edm", {"hull": hull, "turret": (tv, tf)}, None),
+                             ("big_lod1.edm", {"hull": _grid(40, 40), "turret": _grid(20, 20, 2.0)}, None)])
     assert entry["parts"] == ["hull", "turret"]
     b = (tmp_path / entry["file"]).read_bytes()
     n = struct.unpack_from("<I", b, 12)[0]

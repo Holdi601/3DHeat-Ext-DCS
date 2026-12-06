@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1
+
+- The far level (`lod2`) is light: the game's coarsest level with 600 to 8,000 triangles, or its coarsest level
+  simplified to 8,000 where it has none (before: the game's third level, 187,000 triangles on the F-16C and
+  460,000 on the CH-47F; now 5,654 and 7,996). Only the levels needed are read (the chain from its coarse end).
+- `lod1` stays the game's next level unless that is far too coarse to stand in for the full model (under 12,000
+  triangles and an eighth of it, as the MiG-29's 2,600 after 1,050,000): then it is the full level simplified to
+  12,000 triangles (ships 30,000).
+
 ## 0.8.0
 
 - `models` keeps the game's own levels of detail instead of simplifying every model to about 14,000 / 2,600 /

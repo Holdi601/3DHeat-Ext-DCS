@@ -6,7 +6,8 @@ game's own levels of detail.
 - The model of a unit is the `Shape` its Lua names (or the file named like the unit); a `<shape>.lods` file gives
   its levels of detail (one file each, with the distance up to which the game draws it). Within a model, a
   level-of-detail node shows the child whose range holds the distance. The pack keeps the finest level whole, the
-  game's next level and the first after it with at least `FAR_MIN` triangles (`pick_levels`).
+  game's next level and its coarsest of `FAR_MIN` to `FAR_MAX` triangles, simplifying only where the game has no
+  such level (`plan_levels`).
 - Every node's transform is taken with all animation arguments at 0 (the rest pose: wheels down for ground units,
   gear up and canopy closed for aircraft), and a visibility switch shows what it shows at 0 (no muzzle flash, no
   damaged pieces, no rotor blur disc).
@@ -472,36 +473,98 @@ def resolve(shape: str, index: dict[str, Path]) -> Path | None:
 #: A coarser level is taken from the game only with at least this many triangles (fewer: a generic stand-in box, as
 #: the `ld_tec` many vehicles end their chain with); the pack makes one by simplifying where the game has none.
 FAR_MIN = 600
+#: The far level (lod2, drawn for every distant unit, thousands at once): at most this many triangles.
+FAR_MAX = 8000
+#: The coarse level (lod1) the pack makes where the game's next level is far too coarse or missing: triangles.
+COARSE = {"ground": 12000, "air": 12000, "heli": 12000, "sea": 30000}
 
 
-def pick_levels(levels, tris_of, count: int = 3) -> list:
-    """The game's own levels the pack keeps, from `levels` (finest first, read lazily): the first with any triangles
-    (full), then each next with fewer triangles than the one before and at least `FAR_MIN` (coarse, far)."""
-    out: list = []
-    for lv in levels:
+def plan_levels(forward, backward, tris_of, coarse: int = 12000) -> list:
+    """Which of the game's levels the pack keeps, as [(level, simplify to or None)] for lod0, lod1, lod2. `forward`
+    gives the levels finest first and `backward` the same levels coarsest first (both read lazily, the same object
+    for the same level).
+
+    - lod0: the finest level with triangles, whole.
+    - lod1: the game's next level (fewer triangles, at least `FAR_MIN`), whole, unless it is far too coarse to stand
+      in for lod0 (under both `coarse` and an eighth of lod0: a model drawn whole to 15 km, then a 2,600-triangle
+      far level); then lod0 simplified to `coarse` (a third of it for a small model).
+    - lod2: the game's coarsest level with at least `FAR_MIN` triangles, whole when it has at most `FAR_MAX`, else
+      simplified to `FAR_MAX`; never more than lod1."""
+    fw = iter(forward)
+    lod0 = next((lv for lv in fw if tris_of(lv)), None)
+    if lod0 is None:
+        return []
+    t0 = tris_of(lod0)
+    lod1 = None
+    for lv in fw:
         t = tris_of(lv)
-        if not out:
-            if t:
-                out.append(lv)
-        elif FAR_MIN <= t < tris_of(out[-1]):
-            out.append(lv)
-        if len(out) >= count:
+        if FAR_MIN <= t < t0:
+            if t >= min(coarse, t0 / 8):
+                lod1 = (lv, None)
             break
-    return out
+    if lod1 is None:
+        want = max(min(coarse, t0 // 3), min(FAR_MIN, t0))
+        lod1 = (lod0, want if want < t0 else None)
+    lod2 = (lod0, None)
+    for lv in backward:
+        t = tris_of(lv)
+        if t >= FAR_MIN:
+            lod2 = (lv, None if t <= FAR_MAX else FAR_MAX)
+            break
+
+    def size(x):
+        return x[1] if x[1] is not None else tris_of(x[0])
+
+    if size(lod2) > size(lod1):
+        lod2 = lod1
+    return [(lod0, None), lod1, lod2]
+
+
+class GameLevels:
+    """The levels of detail the game draws a unit's model at: one per model file of its chain and per range of the
+    level-of-detail nodes inside it, each read and assembled once, when first asked for, as (label, Edm, assembled)."""
+
+    def __init__(self, files: list[tuple[Path, float | None]], domain: str, cls: str):
+        self.files, self.domain, self.cls = files, domain, cls
+        self.starts = []
+        start = 0.0
+        for _path, far in files:
+            self.starts.append(start)
+            if far is not None:
+                start = far
+        self._edm: dict = {}
+        self._got: dict = {}
+
+    def _steps(self, k: int) -> list[tuple[Path, float]]:
+        path, far = self.files[k]
+        e = self._edm.get(path)
+        if e is None:
+            e = self._edm[path] = edm.read_file(path)
+        start, top = self.starts[k], far if far is not None else math.inf
+        return [(path, d) for d in [start] + [x for x in lod_steps(e) if start < x < top]]
+
+    def _level(self, path: Path, d: float):
+        key = (path, d)
+        if key not in self._got:
+            e = self._edm[path]
+            label = path.name + (f"@{d:g}m" if lod_steps(e) else "")
+            self._got[key] = (label, e, assemble(e, self.domain, self.cls, d))
+        return self._got[key]
+
+    def forward(self):
+        for k in range(len(self.files)):
+            for path, d in self._steps(k):
+                yield self._level(path, d)
+
+    def backward(self):
+        for k in reversed(range(len(self.files))):
+            for path, d in reversed(self._steps(k)):
+                yield self._level(path, d)
 
 
 def game_levels(files: list[tuple[Path, float | None]], domain: str, cls: str):
-    """Each level of detail the game draws a unit's model at, finest first: (label, Edm, assembled), one per model
-    file of its chain and per range of the level-of-detail nodes inside it."""
-    start = 0.0
-    for path, far in files:
-        e = edm.read_file(path)
-        top = far if far is not None else math.inf
-        for d in [start] + [x for x in lod_steps(e) if start < x < top]:
-            label = path.name + (f"@{d:g}m" if d > start or lod_steps(e) else "")
-            yield label, e, assemble(e, domain, cls, d)
-        if far is not None:
-            start = far
+    """Each level of detail the game draws a unit's model at, finest first: (label, Edm, assembled)."""
+    yield from GameLevels(files, domain, cls).forward()
 
 
 _NAME_RX = re.compile(r'\b(\w+)\.Name\s*=\s*"([^"]+)"')
@@ -613,20 +676,22 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
             dom = first.get("domain") or "ground"
             # Readable levels only: a coarser file this reader cannot open ends the chain (the levels before stay).
             readable = [f for f in files if f[0] == path or _is_edm(f[0])]
-            picked = pick_levels(game_levels(readable, dom, first.get("class") or ""), lambda lv: tris(lv[2]["parts"]))
+            domain = "heli" if dom == "air" and (first.get("class") or "").startswith("heli") else dom
+            gl = GameLevels(readable, dom, first.get("class") or "")
+            picked = plan_levels(gl.forward(), gl.backward(), lambda lv: tris(lv[2]["parts"]),
+                                 COARSE.get(domain, COARSE["ground"]))
             if not picked:
                 raise ValueError("no geometry")
-            e, got = picked[0][1], picked[0][2]
-            stopped = "; ".join(sorted({lv[1].stopped for lv in picked if lv[1].stopped}))
+            e, got = picked[0][0][1], picked[0][0][2]
+            stopped = "; ".join(sorted({lv[1].stopped for lv, _t in picked if lv[1].stopped}))
             if stopped:
                 stats["partial"] += 1
-            domain = "heli" if dom == "air" and (first.get("class") or "").startswith("heli") else dom
             key = first.get("key") or first.get("name") or first["id"]
             entry = pack.add(first["id"], got["parts"], domain, first.get("class") or domain, key=key,
                              pivots=got["pivots"], aliases=[u["id"] for u in rest], dm=got["dm"], fingerprint=fp,
                              extra={"name": first.get("name") or first["id"], "model": path.name,
                                     **({"partial": stopped} if stopped else {})},
-                             levels=[(lv[0], lv[2]["parts"]) for lv in picked])
+                             levels=[(lv[0], lv[2]["parts"], want) for lv, want in picked])
             names = {u.get("key") or "" for u in units} | {u.get("name") or "" for u in units}
             entry["names"] = sorted(n for n in names if n and norm_key(n) != norm_key(entry["name"]))
             stats["written"] += 1

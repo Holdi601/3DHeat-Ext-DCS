@@ -161,10 +161,6 @@ def cull_small(v: np.ndarray, f: np.ndarray, want: int) -> tuple[np.ndarray, np.
 #: one over it is split in chunks `hull`, `hull.2`, ... (the viewer draws them alike, a jointed part's chunks with the
 #: same joint).
 VERT_CAP = 65000
-#: Triangles of a coarse and a far level the pack makes where the game has none (the full level is never cut).
-MADE = {"ground": (12000, 1500), "air": (12000, 1500), "heli": (12000, 1500), "sea": (30000, 4000)}
-#: A far level made by simplification keeps at least this many triangles (fewer only if the level before has fewer).
-FAR_MIN = 600
 
 
 def split_part(v: np.ndarray, f: np.ndarray, cap: int = VERT_CAP) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -226,23 +222,35 @@ def untwin(v: np.ndarray, f: np.ndarray, centre: np.ndarray) -> np.ndarray:
     return f[keep]
 
 
-def levels_of(levels: list[dict], domain: str) -> tuple[list[dict], list[bool]]:
-    """Three levels of detail from the game's own (finest first, one to three): kept whole, welded and split to fit
-    the viewer; a level the game lacks is simplified from the one before. Returns the levels and which were made."""
-    coarse, far = MADE.get(domain, MADE["ground"])
-    out = [{p: weld(*x) for p, x in lv.items() if len(x[1])} for lv in levels[:3]]
-    out = [{p: x for p, x in lv.items() if len(x[1])} for lv in out]
-    if out and out[0]:
-        allv = np.concatenate([v for v, _ in out[0].values()])
-        centre = (allv.min(0) + allv.max(0)) / 2
-        out = [{p: (v, untwin(v, f, centre)) for p, (v, f) in lv.items()} for lv in out]
-    made = [False] * len(out)
+def levels_of(levels: list, domain: str) -> tuple[list[dict], list[bool]]:
+    """Three levels of detail from the game's own, finest first: [(parts, simplify to or None)] (the same parts may
+    come twice: a coarse level made from the full one). Each is welded, its double-sided faces kept once, simplified
+    only where asked, and split to fit the viewer. Returns the levels and which were simplified."""
+    centre = None
+    ready: dict = {}
+
+    def prepared(lv: dict) -> dict:
+        nonlocal centre
+        if id(lv) not in ready:
+            out = {p: weld(*x) for p, x in lv.items() if len(x[1])}
+            out = {p: x for p, x in out.items() if len(x[1])}
+            if centre is None and out:
+                allv = np.concatenate([v for v, _ in out.values()])
+                centre = (allv.min(0) + allv.max(0)) / 2
+            if centre is not None:
+                out = {p: (v, untwin(v, f, centre)) for p, (v, f) in out.items()}
+            ready[id(lv)] = out
+        return ready[id(lv)]
+
+    out, made = [], []
+    for lv, want in list(levels)[:3]:
+        parts = prepared(lv)
+        cut = want is not None and want < tris(parts)
+        out.append(simplify(parts, want, domain) if cut else parts)
+        made.append(cut)
     while len(out) < 3:
-        last = out[-1]
-        n = tris(last)
-        want = max(min(coarse if len(out) == 1 else far, n // 3), min(FAR_MIN, n))
-        out.append(simplify(last, want, domain) if want < n else last)
-        made.append(want < n)
+        out.append(out[-1])
+        made.append(made[-1])
     return [split_parts(lv) for lv in out], made
 
 
@@ -387,17 +395,17 @@ class Pack:
 
     def add(self, unit: str, parts: dict, domain: str, kind: str, key: str = "", pivots: dict | None = None,
             aliases: list | None = None, dm: list | None = None, fingerprint: str = "", extra: dict | None = None,
-            anchor: str | None = None, levels: list[tuple[str, dict]] | None = None) -> dict:
-        """Writes the unit: `levels` [(source, {part: (verts, faces)})], the game's own levels of detail finest
-        first, kept whole (a missing coarser one simplified from the one before); without them `parts` (figure
+            anchor: str | None = None, levels: list[tuple] | None = None) -> dict:
+        """Writes the unit: `levels` [(source, {part: (verts, faces)}, simplify to or None)] for lod0-lod2, the
+        game's own levels of detail, kept whole where no triangle count is given; without them `parts` (figure
         frame) simplified to three levels."""
         pivots = pivots or {}
         lod_extras = None
         if levels:
-            lods, made = levels_of([lv for _src, lv in levels], domain)
+            lods, made = levels_of([(lv[1], lv[2] if len(lv) > 2 else None) for lv in levels], domain)
             if not lods[0]:
                 raise ValueError("no geometry")
-            srcs = [src for src, _lv in levels]
+            srcs = [lv[0] for lv in levels]
             lod_extras = [{"source": srcs[min(k, len(srcs) - 1)], "simplified": made[k]} for k in range(3)]
         else:
             parts = {p: weld(*parts[p]) for p in parts if len(parts[p][1])}

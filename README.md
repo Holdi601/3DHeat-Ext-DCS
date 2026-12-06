@@ -166,15 +166,18 @@ writes a model pack the viewer draws in place of its figures:
   markers...) with `kind` and `type` `static`, so the viewer can tell them
   from units;
 - the collision shells as hit regions under `dm`;
-- the game's own levels of detail, never simplified: `lod0` is the finest
-  level whole (every piece shown at rest, crew figures, light and effect
-  sprites left out), `lod1` the game's next level, `lod2` the first one after
-  it with at least 600 triangles. They come from the `.lods` chain (one file
-  per level) and from the level-of-detail nodes inside a model (the child the
-  game shows at that distance). Only a level the game does not have is made by
-  simplifying the one before (12,000 / 1,500 triangles at most; ships 30,000 /
-  4,000); each level's extras say which file it is (`source`) and whether it
-  was made (`simplified`);
+- the game's own levels of detail: `lod0` is the finest level whole, never
+  simplified (every piece shown at rest; crew figures, light and effect
+  sprites left out), `lod1` the game's next level, `lod2` the game's coarsest
+  level with 600 to 8,000 triangles (the far level, drawn for every distant
+  unit). They come from the `.lods` chain (one file per level) and from the
+  level-of-detail nodes inside a model (the child the game shows at that
+  distance). Where the game has no such level the pack simplifies one: `lod2`
+  from the coarsest level down to 8,000 triangles; `lod1` from `lod0` (12,000
+  triangles, ships 30,000) when the game's next level is missing or far too
+  coarse (a MiG-29 drawn whole to 15 km, then 2,600 triangles). Each level's
+  extras say which file it is (`source`) and whether it was simplified
+  (`simplified`);
 - a part over 65,000 vertices split for the viewer (`hull`, `hull.2`, ...; a
   jointed part's pieces carry its joint), and each double-sided face (the same
   corners both ways) kept once, the side facing out;
