@@ -225,7 +225,8 @@ def cmd_models(args) -> int:
     only = {u.strip() for u in args.units.split(",")} if args.units else None
     what = {w.strip().lower() for w in args.only.split(",") if w.strip()} if args.only else None
     stats = models.build(dcs, extra, out, items, game_build(dcs), source(), only=only,
-                         log=lambda m: print(m, flush=True), what=what, force=args.force)
+                         log=lambda m: print(m, flush=True), what=what, force=args.force,
+                         textures=not args.no_textures)
     print(f"{stats['written']} written, {stats['fresh']} up to date, {stats['failed']} failed, "
           f"{stats['nomodel']} with no model file; {stats['units']} units, {stats['bytes'] / 1e6:.0f} MB "
           f"in {stats['seconds']} s -> {out}")
@@ -253,6 +254,7 @@ def add_verbs(sub) -> None:
     p.add_argument("--only", help="only units of these domains or classes, comma separated (air, heli, ground, sea, "
                                   "static, mbt...)")
     p.add_argument("--force", action="store_true", help="rewrite models that are up to date too")
+    p.add_argument("--no-textures", action="store_true", help="geometry only: no textures or material colours")
     p.add_argument("--saved-games", help="the DCS Saved Games folder whose Mods to read too (default: found)")
     p.add_argument("--no-saved-games", action="store_true", help="read the install only, not mods in Saved Games")
     p.set_defaults(run=cmd_models)

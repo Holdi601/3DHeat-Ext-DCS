@@ -34,17 +34,26 @@ def size(parts: list[tuple[str, list[Primitive]]]) -> int:
             if not len(p.triangles):
                 continue
             n = len(p.positions)
-            arrays = [n * 12, len(p.triangles) * 12] + ([n * 12] if p.colour is not None else [])
+            arrays = [n * 12, len(p.triangles) * 12]
+            if p.colours is not None:
+                arrays.append(n * 4)
+            elif p.colour is not None:
+                arrays.append(n * 12)
+            if p.uv is not None:
+                arrays.append(n * 8)
             for a in arrays:
                 blob += -blob % 4 + a
             accessors += len(arrays)
     return 12 + 8 + 4096 + accessors * 300 + 8 + blob + -blob % 4
 
 
-def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator: str = "heat3d_ext_dcs") -> int:
+def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator: str = "heat3d_ext_dcs",
+          images: list[tuple[bytes, str]] | None = None) -> int:
     """Write the .glb; returns its size in bytes. Raises `TooLarge` before writing anything when
-    the parts do not fit one .glb."""
-    need = size(parts)
+    the parts do not fit one .glb. `images` [(bytes, mime)]: the textures primitives name by index (`image`,
+    with `uv`); each becomes a material of its own (base colour texture, clamped at its edges)."""
+    images = images or []
+    need = size(parts) + sum(len(b) + 4 for b, _ in images)
     if need > LIMIT:
         raise TooLarge(f"{need / 2**30:.1f} GiB: past the 4 GiB one .glb can hold")
     blob = bytearray()
@@ -72,11 +81,22 @@ def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator:
                 continue
             pos = p.positions.astype("<f4", copy=False)
             attributes = {"POSITION": add(pos, 34962, "VEC3", 5126, bounds=True)}
-            if p.colour is not None:
+            if p.colours is not None:
+                rgba = np.empty((len(pos), 4), np.uint8)
+                rgba[:, :3] = p.colours
+                rgba[:, 3] = 255
+                attributes["COLOR_0"] = add(rgba, 34962, "VEC4", 5121)
+                accessors[-1]["normalized"] = True
+            elif p.colour is not None:
                 colour = np.broadcast_to(np.asarray(p.colour, "<f4"), (len(pos), 3))
                 attributes["COLOR_0"] = add(colour, 34962, "VEC3", 5126)
+            textured = p.uv is not None and p.image is not None and 0 <= p.image < len(images)
+            if textured:
+                attributes["TEXCOORD_0"] = add(p.uv.astype("<f4", copy=False), 34962, "VEC2", 5126)
             index = p.triangles.astype("<u4", copy=False).reshape(-1)
             prim = {"attributes": attributes, "indices": add(index, 34963, "SCALAR", 5125), "mode": 4}
+            if textured:
+                prim["material"] = p.image
             if p.label:
                 prim["extras"] = {"class": p.label}
             out.append(prim)
@@ -91,10 +111,21 @@ def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator:
         "scenes": [{"nodes": list(range(len(nodes)))}],
         "nodes": nodes,
         "meshes": meshes,
-        "accessors": accessors,
-        "bufferViews": views,
-        "buffers": [{"byteLength": len(blob)}],
     }
+    if images:
+        imgs = []
+        for data, mime in images:
+            blob.extend(b"\0" * (-len(blob) % 4))
+            views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+            blob.extend(data)
+            imgs.append({"bufferView": len(views) - 1, "mimeType": mime})
+        doc["images"] = imgs
+        doc["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
+        doc["textures"] = [{"source": k, "sampler": 0} for k in range(len(imgs))]
+        doc["materials"] = [{"name": f"ground colour {k}", "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": k}, "baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0,
+            "roughnessFactor": 1.0}} for k in range(len(imgs))]
+    doc.update({"accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(blob)}]})
     text = json.dumps(doc, separators=(",", ":")).encode()
     text += b" " * (-len(text) % 4)
     blob.extend(b"\0" * (-len(blob) % 4))
@@ -131,7 +162,7 @@ def read(path: str | Path) -> tuple[dict, bytes]:
 def accessor(doc: dict, blob: bytes, index: int) -> np.ndarray:
     a = doc["accessors"][index]
     v = doc["bufferViews"][a["bufferView"]]
-    dtype = {5126: "<f4", 5125: "<u4"}[a["componentType"]]
-    width = {"SCALAR": 1, "VEC3": 3}[a["type"]]
+    dtype = {5126: "<f4", 5125: "<u4", 5121: "u1"}[a["componentType"]]
+    width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]
     arr = np.frombuffer(blob, dtype, count=a["count"] * width, offset=v.get("byteOffset", 0) + a.get("byteOffset", 0))
     return arr.reshape(a["count"], width) if width > 1 else arr

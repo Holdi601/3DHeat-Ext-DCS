@@ -170,6 +170,13 @@ class Material:
     vertex_format: list[int] = field(default_factory=list)
     textures: list[str] = field(default_factory=list)
     blending: int = 0
+    #: Texture name by slot (0 the base colour, 1 normals, 2 roughness/metal, 5 damage, 8 self-illumination...).
+    slots: dict = field(default_factory=dict)
+    #: The material's uniforms (diffuseValue, opacityValue, selfIlluminationColor...), animated ones as read.
+    uniforms: dict = field(default_factory=dict)
+    #: Whether the game culls its back faces (CULLING 0: drawn from both sides) and draws it as a decal.
+    culling: int = 1
+    decal: int = 0
 
 
 def read_material(r: Reader) -> Material:
@@ -180,6 +187,10 @@ def read_material(r: Reader) -> Material:
             v = r.u8()
             if key == "BLENDING":
                 m.blending = v
+            elif key == "CULLING":
+                m.culling = v
+            elif key == "DECAL":
+                m.decal = v
         elif key == "DEPTH_BIAS":
             r.u32()
         elif key == "VERTEX_FORMAT":
@@ -192,13 +203,15 @@ def read_material(r: Reader) -> Material:
             m.name = r.string()
         elif key == "TEXTURES":
             for _ in range(r.u32()):
+                slot = r.i32()
                 r.i32()
-                r.i32()
-                m.textures.append(r.string())
+                name = r.string()
+                m.textures.append(name)
+                m.slots.setdefault(slot, name)
                 r.arr("<u4", 4)
                 r.arr("<f4", 16)
         elif key in ("UNIFORMS", "ANIMATED_UNIFORMS"):
-            read_props(r)
+            m.uniforms.update(read_props(r))
         else:
             raise EdmError(f"material key {key!r} at {r.o}")
     return m

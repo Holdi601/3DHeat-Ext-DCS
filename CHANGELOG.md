@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0
+
+- `models` writes base colours: each part has one primitive per material with `TEXCOORD_0`, `COLOR_0` (the
+  material's colour) and a glTF material whose base colour texture is the EDM material's diffuse texture, found
+  in the game's texture folders and archives (the model's module first), decoded from DDS at the mip level it
+  needs, embedded once per unit file (JPEG, PNG where alpha is used, at most 1,024 px, about 3 MB a unit) and
+  shared by lod0 to lod2. A unit's `default` livery replaces the textures it names. Glass is `BLEND`,
+  alpha-tested materials `MASK` and double-sided. Simplified levels keep each face's material and texture
+  coordinates. `--no-textures` writes geometry only. Units written before are rewritten (their fingerprint
+  changed); unit files grow about 2x (texture coordinates, colours, images).
+- Wing-tip vapour and the inner frame of a damaged airframe (`skeleton` materials) are no longer drawn: they
+  showed as dark patches over the FA-18C's wings.
+- `level` colours the natural ground with the land's own colour on theatres that ship it as tiles (Caucasus): per
+  vertex and as one ground image with texture coordinates. `--class-colours` keeps the class colours.
+- Needs Pillow (installed with the tool). Output version 0.9.0: maps and packs made before are listed as made by
+  an older version.
+
 ## 0.8.1
 
 - The far level (`lod2`) is light: the game's coarsest level with 600 to 8,000 triangles, or its coarsest level

@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import __version__
 from . import airfields, buildings, glb, install, projection, ranges, towns
+from .landcolour import NATURAL as NATURAL_CLASSES
 from .level import COLOURS, Region, around, build, estimate_vertices, fmt_bounds, ground_height
 from .scene5 import Scene5
 from .surface5 import FormatError, Surface5
@@ -155,7 +156,14 @@ def cmd_level(args) -> int:
         print(f"{t.name}: past the 4 GiB one .glb holds at {f'{was:g} m cells' if was else 'full detail'}; "
               f"thinned to {cell:g} m cells", flush=True)
     path = out / f"{name}.glb"
-    size = glb.write(path, parts)
+    ground_colour = None
+    if not args.class_colours:
+        from .landcolour import LandColour, colour_ground
+
+        lc = LandColour.find(t.folder)
+        if lc is not None:
+            ground_colour = colour_ground(level, lc)
+    size = glb.write(path, parts, images=[ground_colour["image"]] if ground_colour else None)
 
     places = []
     on_land = 0
@@ -212,6 +220,9 @@ def cmd_level(args) -> int:
                       "water": sum(len(p.triangles) for p in level.water)},
         "classes": level.classes,
         "colours": {k: list(v) for k, v in COLOURS.items()},
+        "ground_colour": None if ground_colour is None else {
+            "source": "the theatre's land textures", "classes": list(NATURAL_CLASSES),
+            "metres_per_pixel": round(ground_colour["metres_per_pixel"], 2), "image": ground_colour["size"]},
         "towns_on_land": f"{on_land} of {len(places)}" if proj else None,
         "towns": places,
         "airfields": fields,
@@ -436,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seabed", action="store_true", help="keep the sea floor as ground (default: left out)")
     p.add_argument("--no-water", action="store_true", help="leave out the flat sea")
     p.add_argument("--no-buildings", action="store_true", help="leave out the buildings of the theatre's scene")
+    p.add_argument("--class-colours", action="store_true",
+                   help="colour the ground by class only, not with the land's own colour where the theatre has it")
     p.add_argument("--force", action="store_true", help="export a very large map whole at full detail")
     p.add_argument("--projection", nargs=3, type=float, metavar=("LON0", "FE", "FN"),
                    help="the theatre's Transverse Mercator constants, for one this tool does not know (see fit)")

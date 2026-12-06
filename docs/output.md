@@ -15,6 +15,12 @@ A level is a 3D model of the ground; a theatre is DCS World's word for a map.
 | `water:<Level>` | every triangle the game marks as under the sea, laid flat at sea level |
 | `structure:<Level>` | the theatre's buildings as boxes, where the game places them (below) |
 
+Where the theatre ships its land colour as tiles (`vfstextures/LandTextures<Season>.zip`: Caucasus), the natural
+ground (land, field, forest, rock, beach, town, seabed) takes the land's own colour instead of its class colour: per
+vertex in `COLOR_0` and as one JPEG over the ground's box (at most 4,096 pixels a side; 39 m a pixel at best) with
+`TEXCOORD_0`; the `.json` says so under `ground_colour`. Runways, roads, rails and inland water keep their class
+colours. `level --class-colours` keeps the class colours everywhere.
+
 ![A synthetic theatre's level from above, coloured by ground class](assets/img/level-top.svg)
 
 The colours are the classes below:

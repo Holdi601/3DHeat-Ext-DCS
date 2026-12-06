@@ -89,6 +89,11 @@ class Primitive:
     triangles: np.ndarray  # uint32 m x 3
     colour: tuple[float, float, float] | None = None
     label: str = ""
+    #: Per-vertex colour (n x 3, uint8 sRGB) in place of `colour`: the ground's own colour where the theatre has it.
+    colours: np.ndarray | None = None
+    #: Texture coordinates (n x 2 float32) into image `image` of the level (`glb.write`'s `images`).
+    uv: np.ndarray | None = None
+    image: int | None = None
 
 
 @dataclass

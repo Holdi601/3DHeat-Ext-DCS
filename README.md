@@ -114,7 +114,7 @@ You should see one line per installed theatre: its name, its size, and `readable
 | `towns <theatre>` | the theatre's place names, with DCS coordinates, as JSON | [towns](https://holdi601.github.io/3DHeat-Ext-DCS/towns.html) |
 | `ranges -o <file>` | a catalogue of weapon and sensor ranges from your own installation, for the match replay | [ranges](https://holdi601.github.io/3DHeat-Ext-DCS/ranges.html) |
 | `catalog [-o <file>]` | every aircraft, helicopter, ground unit, ship and weapon of your installation (name, class, the model it is drawn with, its weapons), as `catalog.json` for the viewer's unit names and order (default `$HEAT3D_LEVELS/dcs/catalog.json`) | below |
-| `models [-o <folder>] [--units A,B] [--only air,static] [--force]` | every unit's model of your installation as a local model pack for the viewer (default `$HEAT3D_LEVELS/model-packs/dcs`): one `.glb` per model at three levels of detail, with the parts the viewer moves | below |
+| `models [-o <folder>] [--units A,B] [--only air,static] [--force] [--no-textures]` | every unit's model of your installation as a local model pack for the viewer (default `$HEAT3D_LEVELS/model-packs/dcs`): one `.glb` per model at three levels of detail, with the parts the viewer moves | below |
 | `fit <recording>` | find a theatre's projection from a recording | [fit](https://holdi601.github.io/3DHeat-Ext-DCS/fit.html) |
 
 ```bash
@@ -181,6 +181,21 @@ writes a model pack the viewer draws in place of its figures:
 - a part over 65,000 vertices split for the viewer (`hull`, `hull.2`, ...; a
   jointed part's pieces carry its joint), and each double-sided face (the same
   corners both ways) kept once, the side facing out;
+- base colours: one primitive per material, each with `TEXCOORD_0`, `COLOR_0`
+  (the material's colour, its texture's average, for far or untextured draws)
+  and a glTF material whose `baseColorTexture` is the material's diffuse
+  texture (slot 0), found where the game finds it (the model's module first,
+  then `Bazar`; loose files and `.zip` archives; DDS, TGA, PNG, BMP) and
+  embedded once per file (JPEG, PNG where the alpha is used; at most 1,024
+  pixels a side and about 3 MB of images a unit, the least used scaled down
+  first), shared by the three levels. A unit's `default` livery replaces the
+  textures it names; without one the model's own textures show. Glass is
+  `BLEND`, alpha-tested surfaces (nets, grilles, foliage) `MASK` and
+  double-sided; material extras give `kind` (`paint`, `glass`, `emissive`,
+  `track`, `decal`). A texture not found or not readable leaves its material
+  the colour alone (counted in the run's output). Wing vapour and the inner
+  frame a damaged airframe shows are left out. `--no-textures` writes geometry
+  only;
 - positions in metres, x forward, y up, z right.
 
 Units that share a model share one file (the others are its aliases). A run
@@ -203,6 +218,12 @@ holds the telemetry you load on top.
 | `ground:<Level>` | the terrain's own triangles, coloured by what the game draws over each |
 | `water:<Level>` | every triangle the game marks as under the sea, laid flat at sea level |
 | `structure:<Level>` | the theatre's buildings as boxes, where the game places them |
+
+Where the theatre ships its land colour as tiles (`vfstextures/LandTextures<Season>.zip`: Caucasus), the natural
+ground (land, field, forest, rock, beach, town, seabed) takes the land's own colour: per vertex in `COLOR_0` and as
+one JPEG over the ground's box (at most 4,096 pixels a side; 39 m a pixel at best) with `TEXCOORD_0`. Runways,
+roads, rails and inland water keep their class colours. `--class-colours` keeps the class colours everywhere; the
+other theatres keep them until their colour (clipmaps) is read.
 
 The colours show with **Captured colour** in the viewer's Background / level panel:
 

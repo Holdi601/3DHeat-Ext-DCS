@@ -52,7 +52,7 @@ options:
 ```text
 usage: heat3d-dcs-maps level [-h] -o OUT [--dcs DCS] [--name NAME] [--cell CELL]
                              [--around LAT LON KM | --bounds X0 Z0 X1 Z1] [--seabed]
-                             [--no-water] [--no-buildings] [--force]
+                             [--no-water] [--no-buildings] [--class-colours] [--force]
                              [--projection LON0 FE FN]
                              theatre
 
@@ -71,6 +71,8 @@ options:
   --seabed              keep the sea floor as ground (default: left out)
   --no-water            leave out the flat sea
   --no-buildings        leave out the buildings of the theatre's scene
+  --class-colours       colour the ground by class only, not with the land's own
+                        colour where the theatre has it
   --force               export a very large map whole at full detail
   --projection LON0 FE FN
                         the theatre's Transverse Mercator constants, for one this tool
@@ -144,4 +146,4 @@ Parts of the test level (each named `<part>:<Level>`): `ground`, `water` (a thea
 
 ### `<name>.json`
 
-Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `buildings_in_glb`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `towns_on_land`, `towns`, `airfields`, `buildings`, `glb_bytes`, `seconds`.
+Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `buildings_in_glb`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `ground_colour`, `towns_on_land`, `towns`, `airfields`, `buildings`, `glb_bytes`, `seconds`.

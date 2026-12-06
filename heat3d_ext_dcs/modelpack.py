@@ -14,6 +14,11 @@ hit region, `dm:<name>`, extras {part, group}. Static objects (buildings, barrie
 "static". Positions are float32 metres in the viewer's figure frame (x forward, y up, z right) about the unit's
 own origin.
 
+A textured unit (asset extras `textures`: `TEXTURES_VERSION`) has one primitive per material on a part's shared
+vertices (POSITION, TEXCOORD_0, COLOR_0 unsigned-byte RGBA = the material's colour), the primitive with the most
+triangles first, glTF `materials`, and its images embedded (`textures.py`), shared by lod0-lod2. While a part is
+prepared its faces carry a fourth column: a face id into the level's corner table, then (`textured`) its look.
+
 Catalogue: `catalog.json` (`{format: "3dheat-catalog", version: 1, game, gameBuild, source, items: [{id, kind,
 name, class, nation, key, model, numbers}]}`). `key` is the real-world name of the vehicle or weapon (like
 "T-72B3"), which lets one game's unit be drawn with another game's model of the same real vehicle.
@@ -34,6 +39,8 @@ import numpy as np
 PACK_FORMAT = "3dheat-model-pack"
 CATALOG_FORMAT = "3dheat-catalog"
 PARTS = ("hull", "gear", "turret", "gun", "rotor")
+#: The materials marker a textured unit's file carries (asset extras `textures`); see textures.TEXTURES_VERSION.
+TEXTURES_VERSION = 1
 #: Triangles per level of detail (full, coarse, far), by domain.
 BUDGET = {"person": (8000, 2000, 500), "ground": (14000, 2600, 700), "air": (16000, 3000, 800),
           "heli": (16000, 3000, 800), "sea": (30000, 6000, 1500), "item": (3000, 800, 200)}
@@ -44,19 +51,26 @@ def norm_key(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def faces_of(f) -> np.ndarray:
+    """Triangles as (m, 3), or (m, 4) when they carry a face id (or look) in a fourth column."""
+    f = np.asarray(f, np.int64)
+    return f if f.ndim == 2 and f.shape[1] == 4 else f.reshape(-1, 3)
+
+
 def weld(v: np.ndarray, f: np.ndarray, step: float = 1e-4) -> tuple[np.ndarray, np.ndarray]:
-    """Joins vertices closer than `step`, drops degenerate triangles and unused vertices."""
+    """Joins vertices closer than `step`, drops degenerate triangles and unused vertices (a fourth column of the
+    faces is kept with them)."""
     v = np.asarray(v, np.float64)
-    f = np.asarray(f, np.int64).reshape(-1, 3)
+    f = faces_of(f)
     if not len(f):
-        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64)
+        return np.zeros((0, 3), np.float32), np.zeros((0, f.shape[1]), np.int64)
     q = np.round(v / step).astype(np.int64)
     _, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
-    f2 = inv.reshape(-1)[f]
+    f2 = inv.reshape(-1)[f[:, :3]]
     ok = (f2[:, 0] != f2[:, 1]) & (f2[:, 1] != f2[:, 2]) & (f2[:, 0] != f2[:, 2])
     f2 = f2[ok]
     used, inv2 = np.unique(f2, return_inverse=True)
-    return v[first][used].astype(np.float32), inv2.reshape(-1, 3)
+    return v[first][used].astype(np.float32), np.c_[inv2.reshape(-1, 3), f[ok, 3:]]
 
 
 def merge(items: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
@@ -65,7 +79,9 @@ def merge(items: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.nd
         if not len(f):
             continue
         vs.append(np.asarray(v, np.float64))
-        fs.append(np.asarray(f, np.int64).reshape(-1, 3) + at)
+        f = faces_of(f).copy()
+        f[:, :3] += at
+        fs.append(f)
         at += len(v)
     if not vs:
         return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
@@ -104,9 +120,9 @@ def simplify(parts: dict, budget: int, domain: str = "") -> dict:
             continue
         lo, hi = v.min(0), v.max(0)
         pad = 0.01 * float((hi - lo).max()) + 1e-3
+        f = faces_of(f)
         try:
-            v2, f2 = fast_simplification.simplify(np.asarray(v, np.float64), np.asarray(f, np.int64),
-                                                  target_reduction=1 - want / len(f), agg=5)
+            v2, f2 = _simplify(np.asarray(v, np.float64), f, 1 - want / len(f))
         except Exception:  # noqa: BLE001
             out[name] = (v, f)
             continue
@@ -115,12 +131,38 @@ def simplify(parts: dict, budget: int, domain: str = "") -> dict:
             continue
         bad = ~((v2 >= lo - pad) & (v2 <= hi + pad)).all(1)
         if bad.any():
-            f2 = f2[~bad[f2].any(1)]
+            f2 = f2[~bad[f2[:, :3]].any(1)]
         v2, f2 = weld(v2, f2, 1e-5)
         if len(f2) > want * 1.25:
             v2, f2 = cull_small(v2, f2, want)
         out[name] = (v2, f2)
     return out
+
+
+def _simplify(v: np.ndarray, f: np.ndarray, reduction: float) -> tuple[np.ndarray, np.ndarray]:
+    """Quadric simplification; faces with a fourth column (face ids) keep it: each face left is one of the input's
+    with its corners moved (the collapses replayed give each input vertex its vertex out), and a face not found so
+    takes the id of an input face at one of its corners."""
+    import fast_simplification
+
+    if f.shape[1] == 3:
+        return fast_simplification.simplify(v, f, target_reduction=reduction, agg=5)
+    tri = np.ascontiguousarray(f[:, :3])
+    _v, _f, coll = fast_simplification.simplify(v, tri, target_reduction=reduction, agg=5, return_collapses=True)
+    v2, f2, mapping = fast_simplification.replay_simplification(v, tri, coll)
+    f2 = np.asarray(f2, np.int64)
+    mapping = np.asarray(mapping, np.int64)
+    mapped = mapping[tri]
+    ok = (mapped[:, 0] != mapped[:, 1]) & (mapped[:, 1] != mapped[:, 2]) & (mapped[:, 0] != mapped[:, 2])
+    if int(ok.sum()) == len(f2) and np.array_equal(mapped[ok], f2):
+        return v2, np.c_[f2, f[ok, 3]]
+    # Survivors matched by their corners (any order), the rest by a face at their first corner.
+    keyed = {tuple(sorted(t)): k for k, t in zip(np.nonzero(ok)[0].tolist(), mapped[ok].tolist())}
+    at_vertex = np.zeros(len(v2), np.int64)
+    for c in (2, 1, 0):
+        at_vertex[mapped[:, c]] = np.arange(len(tri))
+    ids = np.array([f[keyed.get(tuple(sorted(t)), at_vertex[t[0]]), 3] for t in f2.tolist()], np.int64)
+    return v2, np.c_[f2, ids.reshape(-1)]
 
 
 def unique_faces(f: np.ndarray) -> np.ndarray:
@@ -129,7 +171,7 @@ def unique_faces(f: np.ndarray) -> np.ndarray:
     blotches over DCS jets, as the viewer takes a face's side from its winding."""
     if not len(f):
         return f
-    _, first = np.unique(np.sort(f, 1), axis=0, return_index=True)
+    _, first = np.unique(np.sort(f[:, :3], 1), axis=0, return_index=True)
     return f[np.sort(first)]
 
 
@@ -167,25 +209,26 @@ def split_part(v: np.ndarray, f: np.ndarray, cap: int = VERT_CAP) -> list[tuple[
     """A part as chunks of at most `cap` vertices each, its triangles in order (each whole, wound as it was): the
     faces are taken in runs whose vertices stay under the cap."""
     v = np.asarray(v)
-    f = np.asarray(f, np.int64).reshape(-1, 3)
+    f = faces_of(f)
     if len(v) <= cap:
         return [(v, f)]
     out = []
     k = 0
+    g = f[:, :3]
     while k < len(f):
         j = min(len(f), k + int(cap * 1.8))
-        used = np.unique(f[k:j])
+        used = np.unique(g[k:j])
         while len(used) > cap and j - k > 1:
             j = k + max(1, int((j - k) * 0.85))
-            used = np.unique(f[k:j])
+            used = np.unique(g[k:j])
         # Grow again in small steps while there is room (the shrinking above can leave much of the cap unused).
         while j < len(f):
             step = max(1, (cap - len(used)) // 3)
-            more = np.unique(np.concatenate([used, f[j:j + step].reshape(-1)]))
+            more = np.unique(np.concatenate([used, g[j:j + step].reshape(-1)]))
             if len(more) > cap:
                 break
             used, j = more, min(len(f), j + step)
-        out.append((v[used], np.searchsorted(used, f[k:j]).astype(np.int64)))
+        out.append((v[used], np.c_[np.searchsorted(used, g[k:j]).astype(np.int64), f[k:j, 3:]]))
         k = j
     return out
 
@@ -203,15 +246,15 @@ def untwin(v: np.ndarray, f: np.ndarray, centre: np.ndarray) -> np.ndarray:
     """Drops the inward triangle of each double-sided pair (the same three corners, either winding: a plate modelled
     as two faces): the one whose normal points towards the model's middle, as the viewer would draw it. The faces
     left keep their order."""
-    f = np.asarray(f, np.int64).reshape(-1, 3)
+    f = faces_of(f)
     if len(f) < 2:
         return f
-    _, inv, cnt = np.unique(np.sort(f, 1), axis=0, return_inverse=True, return_counts=True)
+    _, inv, cnt = np.unique(np.sort(f[:, :3], 1), axis=0, return_inverse=True, return_counts=True)
     inv = inv.reshape(-1)
     dup = np.nonzero(cnt[inv] > 1)[0]
     if not len(dup):
         return f
-    tri = np.asarray(v, np.float64)[f[dup]]
+    tri = np.asarray(v, np.float64)[f[dup, :3]]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     outward = ((tri.mean(1) - centre) * n).sum(1)
     order = np.lexsort((-outward, inv[dup]))  # per pair (or group), the most outward first
@@ -222,10 +265,27 @@ def untwin(v: np.ndarray, f: np.ndarray, centre: np.ndarray) -> np.ndarray:
     return f[keep]
 
 
+def textured(v: np.ndarray, f: np.ndarray, corners: dict) -> tuple[np.ndarray, np.ndarray]:
+    """A part whose faces carry face ids, with each face's corner texture coordinates and look from `corners`
+    ({"uv": (faces, 3, 2), "look": (faces,)}): vertices (n, 5) x, y, z, u, v (a vertex per position, coordinates
+    and look) and faces (m, 4) with the look in the fourth column."""
+    f = faces_of(f)
+    fid = f[:, 3]
+    uv = np.asarray(corners["uv"], np.float32)[fid].reshape(-1, 2)
+    look = np.asarray(corners["look"], np.int64)[fid]
+    vi = f[:, :3].reshape(-1)
+    q = np.round(uv.astype(np.float64) * 16384).astype(np.int64)
+    key = np.stack([vi, q[:, 0], q[:, 1], np.repeat(look, 3)], 1)
+    _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    nv = np.hstack([np.asarray(v, np.float32)[vi[first]], uv[first]])
+    return nv, np.c_[inv.reshape(-1, 3), look]
+
+
 def levels_of(levels: list, domain: str) -> tuple[list[dict], list[bool]]:
-    """Three levels of detail from the game's own, finest first: [(parts, simplify to or None)] (the same parts may
-    come twice: a coarse level made from the full one). Each is welded, its double-sided faces kept once, simplified
-    only where asked, and split to fit the viewer. Returns the levels and which were simplified."""
+    """Three levels of detail from the game's own, finest first: [(parts, simplify to or None[, corners])] (the
+    same parts may come twice: a coarse level made from the full one). Each is welded, its double-sided faces kept
+    once, simplified only where asked, given its texture coordinates and looks where `corners` are given
+    (`textured`), and split to fit the viewer. Returns the levels and which were simplified."""
     centre = None
     ready: dict = {}
 
@@ -243,10 +303,15 @@ def levels_of(levels: list, domain: str) -> tuple[list[dict], list[bool]]:
         return ready[id(lv)]
 
     out, made = [], []
-    for lv, want in list(levels)[:3]:
+    for item in list(levels)[:3]:
+        lv, want = item[0], item[1]
+        corners = item[2] if len(item) > 2 else None
         parts = prepared(lv)
         cut = want is not None and want < tris(parts)
-        out.append(simplify(parts, want, domain) if cut else parts)
+        got = simplify(parts, want, domain) if cut else parts
+        if corners is not None:
+            got = {p: textured(v, f, corners) for p, (v, f) in got.items() if faces_of(f).shape[1] == 4}
+        out.append(got)
         made.append(cut)
     while len(out) < 3:
         out.append(out[-1])
@@ -286,8 +351,16 @@ class _Bin:
         self.size += len(data)
         return len(self.views) - 1
 
-    def mesh(self, v: np.ndarray, f: np.ndarray) -> dict:
-        v = np.ascontiguousarray(v, np.float32)
+    def mesh(self, v: np.ndarray, f: np.ndarray, looks: dict | None = None) -> dict:
+        """A mesh of one primitive, or, for a textured part (vertices x, y, z, u, v; faces with their look) and
+        `looks` {"material": look -> material index, "colour": look -> RGBA 0-255}, one primitive per look (the
+        most triangles first), all on the same vertices: POSITION, TEXCOORD_0 and COLOR_0 (the look's colour)."""
+        v = np.asarray(v, np.float32)
+        f = np.asarray(f, np.int64)
+        if looks is not None and v.shape[1] >= 5 and f.ndim == 2 and f.shape[1] == 4:
+            return self._textured(v, f, looks)
+        v = np.ascontiguousarray(v[:, :3], np.float32)
+        f = f[:, :3] if f.ndim == 2 and f.shape[1] == 4 else f
         pv = self.add(v.tobytes(), 34962)
         self.accessors.append({"bufferView": pv, "componentType": 5126, "count": len(v), "type": "VEC3",
                                "min": v.min(0).tolist(), "max": v.max(0).tolist()})
@@ -298,11 +371,54 @@ class _Bin:
                                "count": len(idx), "type": "SCALAR"})
         return {"primitives": [{"attributes": {"POSITION": pa}, "indices": len(self.accessors) - 1, "mode": 4}]}
 
+    def _textured(self, v: np.ndarray, f: np.ndarray, looks: dict) -> dict:
+        pos = np.ascontiguousarray(v[:, :3])
+        pv = self.add(pos.tobytes(), 34962)
+        self.accessors.append({"bufferView": pv, "componentType": 5126, "count": len(pos), "type": "VEC3",
+                               "min": pos.min(0).tolist(), "max": pos.max(0).tolist()})
+        attrs = {"POSITION": len(self.accessors) - 1}
+        uv = np.ascontiguousarray(v[:, 3:5])
+        self.accessors.append({"bufferView": self.add(uv.tobytes(), 34962), "componentType": 5126,
+                               "count": len(uv), "type": "VEC2"})
+        attrs["TEXCOORD_0"] = len(self.accessors) - 1
+        vlook = np.zeros(len(v), np.int64)
+        vlook[f[:, :3]] = f[:, 3:4]
+        table = np.array([looks["colour"].get(k, (150, 150, 145, 255)) for k in range(int(f[:, 3].max()) + 1)],
+                         np.uint8)
+        col = np.ascontiguousarray(table[vlook])
+        self.accessors.append({"bufferView": self.add(col.tobytes(), 34962), "componentType": 5121,
+                               "normalized": True, "count": len(col), "type": "VEC4"})
+        attrs["COLOR_0"] = len(self.accessors) - 1
+        prims = []
+        ks, counts = np.unique(f[:, 3], return_counts=True)
+        for k in ks[np.argsort(-counts, kind="stable")].tolist():
+            idx = f[f[:, 3] == k, :3].reshape(-1)
+            idx = np.ascontiguousarray(idx, np.uint16 if len(v) < 65536 else np.uint32)
+            iv = self.add(idx.tobytes(), 34963)
+            self.accessors.append({"bufferView": iv, "componentType": 5123 if idx.dtype == np.uint16 else 5125,
+                                   "count": len(idx), "type": "SCALAR"})
+            prim = {"attributes": dict(attrs), "indices": len(self.accessors) - 1, "mode": 4}
+            if k in looks["material"]:
+                prim["material"] = looks["material"][k]
+            prims.append(prim)
+        return {"primitives": prims}
+
+    def image(self, data: bytes) -> int:
+        pad = (-self.size) % 4
+        if pad:
+            self.chunks.append(b"\0" * pad)
+            self.size += pad
+        self.views.append({"buffer": 0, "byteOffset": self.size, "byteLength": len(data)})
+        self.chunks.append(data)
+        self.size += len(data)
+        return len(self.views) - 1
+
 
 def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset_extras: dict,
-                   dm: list | None = None, lod_extras: list[dict] | None = None) -> int:
+                   dm: list | None = None, lod_extras: list[dict] | None = None, looks: dict | None = None) -> int:
     """Writes one unit; `dm` is a list of (name, verts, faces, extras). A part split in chunks (`hull.2`) carries
-    its part's extras. Returns the file's size."""
+    its part's extras. `looks` ({"materials", "images" [(bytes, mime)], "material", "colour"}) for textured parts.
+    Returns the file's size."""
     b = _Bin()
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
@@ -310,7 +426,7 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
     def node(name: str, parent: int, v=None, f=None, extras=None) -> int:
         n: dict = {"name": name}
         if v is not None and len(f):
-            meshes.append(b.mesh(v, f))
+            meshes.append(b.mesh(v, f, looks))
             n["mesh"] = len(meshes) - 1
         if extras:
             n["extras"] = extras
@@ -346,8 +462,14 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
     gltf = {
         "asset": {"version": "2.0", "generator": asset_extras.get("source", ""), "extras": asset_extras},
         "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes,
-        "buffers": [{"byteLength": b.size}], "bufferViews": b.views, "accessors": b.accessors,
     }
+    if looks is not None and looks.get("materials"):
+        gltf["materials"] = looks["materials"]
+        if looks.get("images"):
+            gltf["images"] = [{"bufferView": b.image(data), "mimeType": mime} for data, mime in looks["images"]]
+            gltf["textures"] = [{"source": i, "sampler": 0} for i in range(len(looks["images"]))]
+            gltf["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]
+    gltf.update({"buffers": [{"byteLength": b.size}], "bufferViews": b.views, "accessors": b.accessors})
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((-len(js)) % 4)
     binb = b"".join(b.chunks)
@@ -395,14 +517,17 @@ class Pack:
 
     def add(self, unit: str, parts: dict, domain: str, kind: str, key: str = "", pivots: dict | None = None,
             aliases: list | None = None, dm: list | None = None, fingerprint: str = "", extra: dict | None = None,
-            anchor: str | None = None, levels: list[tuple] | None = None) -> dict:
+            anchor: str | None = None, levels: list[tuple] | None = None, looks=None) -> dict:
         """Writes the unit: `levels` [(source, {part: (verts, faces)}, simplify to or None)] for lod0-lod2, the
         game's own levels of detail, kept whole where no triangle count is given; without them `parts` (figure
-        frame) simplified to three levels."""
+        frame) simplified to three levels. A level may carry a fourth item, its faces' corners ({"uv", "look"}, by
+        the face ids in its faces' fourth column), with `looks` (a `textures.Looks`) giving the materials."""
         pivots = pivots or {}
         lod_extras = None
         if levels:
-            lods, made = levels_of([(lv[1], lv[2] if len(lv) > 2 else None) for lv in levels], domain)
+            lods, made = levels_of([(lv[1], lv[2] if len(lv) > 2 else None)
+                                    + ((lv[3],) if len(lv) > 3 and lv[3] is not None and looks is not None else ())
+                                    for lv in levels], domain)
             if not lods[0]:
                 raise ValueError("no geometry")
             srcs = [lv[0] for lv in levels]
@@ -413,7 +538,21 @@ class Pack:
             if not parts:
                 raise ValueError("no geometry")
             lods = lods_of(parts, domain)
-        allv = np.concatenate([v for v, _ in lods[0].values()])
+        allv = np.concatenate([np.asarray(v)[:, :3] for v, _ in lods[0].values()])
+        gl = None
+        if looks is not None:
+            usage: dict = {}
+            for k, lod in enumerate(lods):
+                for _v, f in lod.values():
+                    f = np.asarray(f)
+                    if f.ndim == 2 and f.shape[1] == 4:
+                        ks, cnt = np.unique(f[:, 3], return_counts=True)
+                        for a, c in zip(ks.tolist(), cnt.tolist()):
+                            usage[a] = usage.get(a, 0) + (c if k == 0 else 1)
+            if usage:
+                mats, images, mat_of = looks.gltf(usage)
+                gl = {"materials": mats, "images": images, "material": mat_of,
+                      "colour": {k: looks.looks[k].colour for k in usage}}
         lo, hi = allv.min(0), allv.max(0)
         base = re.sub(r"[^a-z0-9_.-]", "_", unit.lower())
         fname, n = base + ".glb", 1
@@ -436,7 +575,8 @@ class Pack:
             meta.update(extra)
         size = write_unit_glb(self.folder / fname, lods, pivots, {"unit": unit, **meta},
                               {"source": self.index["source"], "version": 1, "game": self.index["game"],
-                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm, lod_extras)
+                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1,
+                               **({"textures": TEXTURES_VERSION} if gl else {})}, dm, lod_extras, gl)
         self.bytes += size
         entry = {**meta, "file": fname, "aliases": sorted(set(aliases or [])), "fingerprint": fingerprint,
                  "gameBuild": self.index["gameBuild"], "source": self.index["source"],

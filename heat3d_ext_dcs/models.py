@@ -49,6 +49,9 @@ LANDING_GEAR_ARGS = (0, 3, 5)
 GEAR_DROP = 0.1
 #: Materials and node names that are effects, not the body.
 SKIP_MATERIAL = re.compile(r"bano|additive|self_illum|lines|fake_|flame|smoke|halo|shadow|forest", re.I)
+#: Material names of effects drawn by arguments the rest pose does not set (wing-tip vapour), and of the inner
+#: frame a damaged airframe shows (inside the skin when whole).
+SKIP_MATERIAL_NAME = re.compile(r"wisp|vapou?r|condensat|skeleton", re.I)
 SKIP_NAME = re.compile(r"flame|fire|smoke|blur|outline|shadow|pilot|_dmg|damage|oblomok|lamp|light|halo|glow|"
                        r"muzzle|tracer|collision|bound|chute", re.I)
 GEAR_NAME = re.compile(r"wheel|koleso|track|gusen|katok|kolesa|tire|tyre", re.I)
@@ -175,6 +178,17 @@ def visible_nodes(e: edm.Edm, args: dict, dist: float = 0.0) -> np.ndarray:
     return out
 
 
+def uv_of(m: edm.Mesh) -> np.ndarray | None:
+    """A mesh's first texture coordinates (u, v; v 0 at the top of the image, as glTF has it), or None."""
+    vf = m.material.vertex_format if m.material is not None else []
+    if len(vf) < 5 or vf[4] < 2:
+        return None
+    off = int(sum(vf[:4]))
+    if m.positions.shape[1] < off + 2:
+        return None
+    return m.positions[:, off:off + 2]
+
+
 def _moving_ancestor(e: edm.Edm, i: int, args: tuple) -> int:
     """The nearest node at or above `i` turned by one of `args`, or -1."""
     seen = 0
@@ -294,12 +308,24 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
             return "gear"
         return "hull"
 
+    mat_index = {id(mt): k for k, mt in enumerate(e.materials)}
+    corner_uv: list[np.ndarray] = []
+    corner_mat: list[np.ndarray] = []
+    nface = 0
+
+    def faces(sub: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The vertices `sub` (triangles, with their face ids in a fourth column) uses, and the triangles on them."""
+        used, inv = np.unique(sub[:, :3], return_inverse=True)
+        return used, np.c_[inv.reshape(-1, 3), sub[:, 3]]
+
     for m in e.meshes.get("RENDER_NODES", []) + e.meshes.get("SKIN_NODES", []):
         if m is None or not len(m.indices) or m.positions.shape[1] < 3:
             continue
         if m.material is not None and (SKIP_MATERIAL.search(m.material.material) or m.material.blending == 3):
             if "glass" not in m.material.material:
                 continue
+        if m.material is not None and SKIP_MATERIAL_NAME.search(m.material.name or ""):
+            continue
         if SKIP_NAME.search(m.name or ""):
             continue
         pos = m.positions[:, :3].astype(np.float64)
@@ -337,6 +363,12 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
                     break
                 tri[turn] = tri[turn][:, [1, 2, 0]]
                 tr[turn] = tr[turn][:, [1, 2, 0]]
+        # Each triangle's corners' texture coordinates and its material, by face id (a fourth column of the faces).
+        uv = uv_of(m)
+        corner_uv.append(uv[tri].astype(np.float32) if uv is not None else np.zeros((len(tri), 3, 2), np.float32))
+        corner_mat.append(np.full(len(tri), mat_index.get(id(m.material), -1), np.int32))
+        tri = np.c_[tri, np.arange(nface, nface + len(tri), dtype=np.int64)]
+        nface += len(tri)
         tnode = vnode[tri[:, 0]]
         for node in np.unique(tnode):
             if node >= 0 and SKIP_NAME.search(e.nodes[node].name or ""):
@@ -346,31 +378,31 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
                 gn = gear_nodes.setdefault(root, {"down": [], "rest": [], "low": [np.inf, np.inf]})
                 leg = bool(lg["leg"][node])
                 sub = tri[tnode == node]
-                sub = sub[lg["vis"][np.maximum(vnode[sub], 0)].all(1)] if lg["vis"][node] else sub[:0]
+                sub = sub[lg["vis"][np.maximum(vnode[sub[:, :3]], 0)].all(1)] if lg["vis"][node] else sub[:0]
                 if len(sub):
-                    used, inv = np.unique(sub, return_inverse=True)
+                    used, fc = faces(sub)
                     shown = bool(vis[node])
                     # A piece the hull keeps that the gear leaves where it was (a door shut again) would draw twice.
                     if leg or not shown or float(np.abs(placed_down[used] - placed[used]).max()) >= 1e-3:
-                        gn["down"].append((placed_down[used], inv.reshape(-1, 3)))
+                        gn["down"].append((placed_down[used], fc))
                         gn["low"][0] = min(gn["low"][0], float(placed_down[used, 1].min()))
                         if shown:
                             gn["low"][1] = min(gn["low"][1], float(placed[used, 1].min()))
                 sub = tri[tnode == node]
-                sub = sub[vis[np.maximum(vnode[sub], 0)].all(1)] if vis[node] else sub[:0]
+                sub = sub[vis[np.maximum(vnode[sub[:, :3]], 0)].all(1)] if vis[node] else sub[:0]
                 if len(sub):
-                    used, inv = np.unique(sub, return_inverse=True)
-                    gn["rest"].append((placed[used], inv.reshape(-1, 3), leg))
+                    used, fc = faces(sub)
+                    gn["rest"].append((placed[used], fc, leg))
                 continue
             if node >= 0 and not vis[node]:
                 continue
             sub = tri[tnode == node]
             if node >= 0:
-                ok = vis[np.maximum(vnode[sub], 0)].all(1)
+                ok = vis[np.maximum(vnode[sub[:, :3]], 0)].all(1)
                 sub = sub[ok]
             if not len(sub):
                 continue
-            used, inv = np.unique(sub, return_inverse=True)
+            used, fc = faces(sub)
             if node >= 0:
                 part = part_of(int(node), m.name)
             elif domain == "ground" and _gear_named(m.name):
@@ -379,7 +411,7 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
                 part = part_of(int(m.bones[0]), m.name)  # a skinned mesh moves with its bones' part (rotor blades)
             else:
                 part = "hull"
-            parts[part].append((placed[used], inv.reshape(-1, 3)))
+            parts[part].append((placed[used], fc))
     for gn in gear_nodes.values():
         # A gear node whose pieces come down (or only show with the gear down) is landing gear; the others (things
         # some models also key to these arguments) stay in the hull at rest.
@@ -411,7 +443,9 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
             continue
         part = part_of(node, m.name) if 0 <= node < len(e.nodes) else "hull"
         dm.append((m.name or f"shell{len(dm)}", v, f, {"part": part, "group": "shell"}))
-    return {"parts": out, "pivots": pivots, "dm": dm}
+    corners = {"uv": np.concatenate(corner_uv) if corner_uv else np.zeros((0, 3, 2), np.float32),
+               "mat": np.concatenate(corner_mat) if corner_mat else np.zeros(0, np.int32)}
+    return {"parts": out, "pivots": pivots, "dm": dm, "corners": corners}
 
 
 # ------------------------------------------------------------------------------------------------ files
@@ -628,15 +662,21 @@ def fingerprint(path: Path) -> str:
 
 
 def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build: str, source: str,
-          only: set[str] | None = None, log=print, what: set[str] | None = None, force: bool = False) -> dict:
+          only: set[str] | None = None, log=print, what: set[str] | None = None, force: bool = False,
+          textures: bool = True) -> dict:
     """Writes the pack; returns counts and the files skipped. `only`: these type names; `what`: units of these
-    domains or classes ("air", "heli", "static"); `force`: rewrites models that are up to date too."""
+    domains or classes ("air", "heli", "static"); `force`: rewrites models that are up to date too; `textures`:
+    with base-colour textures and material colours (`textures.py`), else geometry only."""
+    from . import textures as tx
+
     t0 = time.monotonic()
+    tindex = tx.TextureIndex(dcs, extra) if textures else None
     roots = roots_of(dcs, extra)
     index = shape_index(roots)
     lua_shapes = shapes_from_lua(roots[1:])
     pack = Pack(out, "dcs", game_build, source)
-    stats = {"written": 0, "fresh": 0, "nomodel": 0, "failed": 0, "protected": [], "partial": 0}
+    stats = {"written": 0, "fresh": 0, "nomodel": 0, "failed": 0, "protected": [], "partial": 0,
+             "textures_missing": 0, "textures_bad": 0}
     by_file: dict[Path, list[dict]] = {}
     chains: dict[Path, list] = {}
     for it in items:
@@ -660,7 +700,8 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
     for path, units in sorted(by_file.items(), key=lambda kv: kv[1][0]["id"].lower()):
         first, rest = units[0], units[1:]
         files = chains[path]
-        fp = hashlib.sha1("|".join(fingerprint(p) for p, _ in files).encode()).hexdigest()[:16]
+        mark = f"|tex{tx.TEXTURES_VERSION}" if textures else ""
+        fp = hashlib.sha1(("|".join(fingerprint(p) for p, _ in files) + mark).encode()).hexdigest()[:16]
         if not force and pack.fresh(first["id"], fp):
             stats["fresh"] += 1
             continue
@@ -686,12 +727,27 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
             stopped = "; ".join(sorted({lv[1].stopped for lv, _t in picked if lv[1].stopped}))
             if stopped:
                 stats["partial"] += 1
+            looks = None
+            lv_corners = [None] * len(picked)
+            if tindex is not None:
+                module = tx.module_of(path)
+                looks = tx.Looks(tindex, module, tx.default_livery(dcs, module, first["id"]))
+                lv_corners = [{"uv": lv[2]["corners"]["uv"],
+                               "look": looks.map(lv[1].materials)[np.maximum(lv[2]["corners"]["mat"], 0)]}
+                              for lv, _want in picked]
             key = first.get("key") or first.get("name") or first["id"]
             entry = pack.add(first["id"], got["parts"], domain, first.get("class") or domain, key=key,
                              pivots=got["pivots"], aliases=[u["id"] for u in rest], dm=got["dm"], fingerprint=fp,
                              extra={"name": first.get("name") or first["id"], "model": path.name,
                                     **({"partial": stopped} if stopped else {})},
-                             levels=[(lv[0], lv[2]["parts"], want) for lv, want in picked])
+                             levels=[(lv[0], lv[2]["parts"], want, c) for (lv, want), c in zip(picked, lv_corners)],
+                             looks=looks)
+            if looks is not None:
+                stats["textures_missing"] += len(looks.missing)
+                stats["textures_bad"] += len(looks.bad)
+                if looks.missing or looks.bad:
+                    log(f"   {first['id']}: {len(looks.missing)} textures not found, {len(looks.bad)} not readable "
+                        "(their materials keep their colour)")
             names = {u.get("key") or "" for u in units} | {u.get("name") or "" for u in units}
             entry["names"] = sorted(n for n in names if n and norm_key(n) != norm_key(entry["name"]))
             stats["written"] += 1
