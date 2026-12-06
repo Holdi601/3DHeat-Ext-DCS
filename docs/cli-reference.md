@@ -144,4 +144,4 @@ Parts of the test level (each named `<part>:<Level>`): `ground`, `water` (a thea
 
 ### `<name>.json`
 
-Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `towns_on_land`, `towns`, `airfields`, `buildings`, `glb_bytes`, `seconds`.
+Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `buildings_in_glb`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `towns_on_land`, `towns`, `airfields`, `buildings`, `glb_bytes`, `seconds`.

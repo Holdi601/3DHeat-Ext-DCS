@@ -1,10 +1,12 @@
 """
 DCS World's unit models as a local 3DHeat model pack: every aircraft, helicopter, ground unit and ship of
-`catalog` whose model (`.edm`) is in your install, posed at rest, split into the parts the viewer moves and
-simplified to three levels of detail.
+`catalog` whose model (`.edm`) is in your install, posed at rest, split into the parts the viewer moves, at the
+game's own levels of detail.
 
 - The model of a unit is the `Shape` its Lua names (or the file named like the unit); a `<shape>.lods` file gives
-  its levels of detail, the nearest is read. Within a model, a level-of-detail node keeps its nearest child.
+  its levels of detail (one file each, with the distance up to which the game draws it). Within a model, a
+  level-of-detail node shows the child whose range holds the distance. The pack keeps the finest level whole, the
+  game's next level and the first after it with at least `FAR_MIN` triangles (`pick_levels`).
 - Every node's transform is taken with all animation arguments at 0 (the rest pose: wheels down for ground units,
   gear up and canopy closed for aircraft), and a visibility switch shows what it shows at 0 (no muzzle flash, no
   damaged pieces, no rotor blur disc).
@@ -33,7 +35,7 @@ from pathlib import Path
 import numpy as np
 
 from . import edm
-from .modelpack import Pack, norm_key
+from .modelpack import Pack, norm_key, tris
 
 #: Parts by the arguments that turn them, per domain.
 TURRET_ARGS = {"ground": (0,), "sea": ()}
@@ -140,8 +142,9 @@ def world_matrices(e: edm.Edm, args: dict) -> list[np.ndarray]:
     return out  # type: ignore[return-value]
 
 
-def visible_nodes(e: edm.Edm, args: dict) -> np.ndarray:
-    """Whether each node shows at the arguments: every visibility switch above it on, every LOD the nearest."""
+def visible_nodes(e: edm.Edm, args: dict, dist: float = 0.0) -> np.ndarray:
+    """Whether each node shows at the arguments, seen from `dist` metres: every visibility switch above it on, and
+    under every level-of-detail node the child whose range holds `dist` (nearer than all of them: the finest)."""
     vis = np.ones(len(e.nodes), bool)
     for i, n in enumerate(e.nodes):
         if n.vis:
@@ -152,10 +155,13 @@ def visible_nodes(e: edm.Edm, args: dict) -> np.ndarray:
                     on = False
             vis[i] = on
         if n.lods and n.children:
-            kids = sorted(n.children)
+            kids = sorted(n.children)[: len(n.lods)]
+            ranges = n.lods[: len(kids)]
+            nearest = min(range(len(kids)), key=lambda k: ranges[k][0])
+            before = dist < ranges[nearest][0]
             for k, c in enumerate(kids):
-                near = n.lods[k][0] if k < len(n.lods) else 1.0
-                if k > 0 and near > 0:
+                near, far = ranges[k]
+                if not (near <= dist < far or (before and k == nearest)):
                     vis[c] = False
     out = vis.copy()
     for i in range(len(e.nodes)):  # parents come before children in the file; follow the chain anyway
@@ -198,7 +204,7 @@ def _animated_by(n: edm.Node) -> set:
     return out
 
 
-def landing_gear(e: edm.Edm) -> dict | None:
+def landing_gear(e: edm.Edm, dist: float = 0.0) -> dict | None:
     """For a model whose nodes the landing-gear arguments move: per node, the gear node it hangs from (`root`: the
     highest node above it those arguments move or switch, -1 for none) and whether it leaves the hull (`leg`: a joint
     of another argument between it and a gear node: shock struts, wheels); with the gear-down pose's matrices and
@@ -232,16 +238,26 @@ def landing_gear(e: edm.Edm) -> dict | None:
                 if a not in g and any(s <= 1.0 < t for s, t in ranges) and not any(s <= 0.0 < t for s, t in ranges):
                     down[a] = 1.0
             j, seen = nodes[j].parent, seen + 1
-    return {"root": root, "leg": leg, "world": world_matrices(e, down), "vis": visible_nodes(e, down)}
+    return {"root": root, "leg": leg, "world": world_matrices(e, down), "vis": visible_nodes(e, down, dist)}
 
 
-def assemble(e: edm.Edm, domain: str, cls: str = "") -> dict:
-    """The model at rest as {part: (verts, faces)} plus `pivots` and `dm`, in the figure frame. An aircraft's
-    retractable landing gear is the `gear` part, posed down, with its pivot in `pivots["gear"]`."""
+def lod_steps(e: edm.Edm) -> list[float]:
+    """The distances (m) where a level-of-detail node inside the model changes child, nearest first."""
+    out = set()
+    for n in e.nodes:
+        if n.lods and n.children:
+            out.update(round(float(near), 3) for near, _far in n.lods[: len(n.children)] if near > 0)
+    return sorted(out)
+
+
+def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
+    """The model at rest as {part: (verts, faces)} plus `pivots` and `dm`, in the figure frame, as the game draws it
+    from `dist` metres (which child of each level-of-detail node shows). An aircraft's retractable landing gear is
+    the `gear` part, posed down, with its pivot in `pivots["gear"]`."""
     args: dict = {}
     world = world_matrices(e, args)
-    vis = visible_nodes(e, args)
-    lg = landing_gear(e) if domain == "air" else None
+    vis = visible_nodes(e, args, dist)
+    lg = landing_gear(e, dist) if domain == "air" else None
     # Per gear node: its pieces down, its pieces at rest ((verts, faces, leaves the hull)), and the lowest point of
     # its pieces down and at rest (only pieces shown at rest count there).
     gear_nodes: dict[int, dict] = {}
@@ -417,24 +433,75 @@ def shape_index(roots: list[Path]) -> dict[str, Path]:
     return out
 
 
-def resolve(shape: str, index: dict[str, Path]) -> Path | None:
-    """A unit's nearest model file: the first level of its `.lods`, else the `.edm` itself."""
+_LODS_RX = re.compile(r'\{\s*"([^"]+)"\s*,\s*([-+0-9.eE]+)\s*\}')
+
+
+def chain(shape: str, index: dict[str, Path]) -> list[tuple[Path, float | None]]:
+    """A unit's model files, finest first, with the distance (m) up to which the game draws each: the levels its
+    `<shape>.lods` lists (those found), else the `.edm` itself (distance None)."""
     s = shape.lower().strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
     s = s[:-4] if s.endswith(".edm") else s
     lods = index.get(s + ".lods")
+    out: list[tuple[Path, float | None]] = []
     if lods is not None:
         try:
             text = lods.read_text(encoding="utf-8", errors="replace")
         except OSError:
             text = ""
-        first = re.search(r'\{\s*"([^"]+)"\s*,', text)
-        if first:
-            name = first.group(1).lower()
+        for given, far in _LODS_RX.findall(text):
+            base = given.replace("\\", "/").rsplit("/", 1)[-1]
+            name = base.lower()
             name = name[:-4] if name.endswith(".edm") else name
-            p = index.get(name) or (lods.parent / first.group(1) if (lods.parent / first.group(1)).is_file() else None)
-            if p is not None:
-                return p
-    return index.get(s)
+            p = index.get(name) or (lods.parent / base if (lods.parent / base).is_file() else None)
+            if p is not None and all(p != q for q, _ in out):
+                try:
+                    out.append((p, float(far)))
+                except ValueError:
+                    out.append((p, None))
+    if not out and index.get(s) is not None:
+        out.append((index[s], None))
+    return out
+
+
+def resolve(shape: str, index: dict[str, Path]) -> Path | None:
+    """A unit's nearest model file: the first level of its `.lods`, else the `.edm` itself."""
+    c = chain(shape, index)
+    return c[0][0] if c else None
+
+
+#: A coarser level is taken from the game only with at least this many triangles (fewer: a generic stand-in box, as
+#: the `ld_tec` many vehicles end their chain with); the pack makes one by simplifying where the game has none.
+FAR_MIN = 600
+
+
+def pick_levels(levels, tris_of, count: int = 3) -> list:
+    """The game's own levels the pack keeps, from `levels` (finest first, read lazily): the first with any triangles
+    (full), then each next with fewer triangles than the one before and at least `FAR_MIN` (coarse, far)."""
+    out: list = []
+    for lv in levels:
+        t = tris_of(lv)
+        if not out:
+            if t:
+                out.append(lv)
+        elif FAR_MIN <= t < tris_of(out[-1]):
+            out.append(lv)
+        if len(out) >= count:
+            break
+    return out
+
+
+def game_levels(files: list[tuple[Path, float | None]], domain: str, cls: str):
+    """Each level of detail the game draws a unit's model at, finest first: (label, Edm, assembled), one per model
+    file of its chain and per range of the level-of-detail nodes inside it."""
+    start = 0.0
+    for path, far in files:
+        e = edm.read_file(path)
+        top = far if far is not None else math.inf
+        for d in [start] + [x for x in lod_steps(e) if start < x < top]:
+            label = path.name + (f"@{d:g}m" if d > start or lod_steps(e) else "")
+            yield label, e, assemble(e, domain, cls, d)
+        if far is not None:
+            start = far
 
 
 _NAME_RX = re.compile(r'\b(\w+)\.Name\s*=\s*"([^"]+)"')
@@ -484,6 +551,14 @@ def _walk(root: Path):
         yield dirpath, files
 
 
+def _is_edm(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            return fh.read(3) == b"EDM"
+    except OSError:
+        return False
+
+
 def fingerprint(path: Path) -> str:
     st = path.stat()
     return hashlib.sha1(f"{path.name}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:16]
@@ -500,6 +575,7 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
     pack = Pack(out, "dcs", game_build, source)
     stats = {"written": 0, "fresh": 0, "nomodel": 0, "failed": 0, "protected": [], "partial": 0}
     by_file: dict[Path, list[dict]] = {}
+    chains: dict[Path, list] = {}
     for it in items:
         if it.get("kind") != "vehicle":
             continue
@@ -508,18 +584,20 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
         if what and not ({it.get("domain"), it.get("class")} & what
                          or ("heli" in what and (it.get("class") or "").startswith("heli"))):
             continue
-        path = resolve(it.get("shape") or "", index) if it.get("shape") else None
-        if path is None and lua_shapes.get(it["id"]):
-            path = resolve(lua_shapes[it["id"]], index)
-        if path is None:
-            path = resolve(it["id"], index)
-        if path is None:
+        files = chain(it.get("shape") or "", index) if it.get("shape") else []
+        if not files and lua_shapes.get(it["id"]):
+            files = chain(lua_shapes[it["id"]], index)
+        if not files:
+            files = chain(it["id"], index)
+        if not files:
             stats["nomodel"] += 1
             continue
-        by_file.setdefault(path, []).append(it)
+        by_file.setdefault(files[0][0], []).append(it)
+        chains[files[0][0]] = files
     for path, units in sorted(by_file.items(), key=lambda kv: kv[1][0]["id"].lower()):
         first, rest = units[0], units[1:]
-        fp = fingerprint(path)
+        files = chains[path]
+        fp = hashlib.sha1("|".join(fingerprint(p) for p, _ in files).encode()).hexdigest()[:16]
         if not force and pack.fresh(first["id"], fp):
             stats["fresh"] += 1
             continue
@@ -532,19 +610,23 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
             log(f"   skipped {path.name}: not an EDM model this reader can open (protected or another format)")
             continue
         try:
-            e = edm.read_file(path)
             dom = first.get("domain") or "ground"
-            got = assemble(e, dom, first.get("class") or "")
-            if not got["parts"]:
+            # Readable levels only: a coarser file this reader cannot open ends the chain (the levels before stay).
+            readable = [f for f in files if f[0] == path or _is_edm(f[0])]
+            picked = pick_levels(game_levels(readable, dom, first.get("class") or ""), lambda lv: tris(lv[2]["parts"]))
+            if not picked:
                 raise ValueError("no geometry")
-            if e.stopped:
+            e, got = picked[0][1], picked[0][2]
+            stopped = "; ".join(sorted({lv[1].stopped for lv in picked if lv[1].stopped}))
+            if stopped:
                 stats["partial"] += 1
             domain = "heli" if dom == "air" and (first.get("class") or "").startswith("heli") else dom
             key = first.get("key") or first.get("name") or first["id"]
             entry = pack.add(first["id"], got["parts"], domain, first.get("class") or domain, key=key,
                              pivots=got["pivots"], aliases=[u["id"] for u in rest], dm=got["dm"], fingerprint=fp,
                              extra={"name": first.get("name") or first["id"], "model": path.name,
-                                    **({"partial": e.stopped} if e.stopped else {})})
+                                    **({"partial": stopped} if stopped else {})},
+                             levels=[(lv[0], lv[2]["parts"]) for lv in picked])
             names = {u.get("key") or "" for u in units} | {u.get("name") or "" for u in units}
             entry["names"] = sorted(n for n in names if n and norm_key(n) != norm_key(entry["name"]))
             stats["written"] += 1

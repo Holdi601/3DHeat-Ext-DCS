@@ -148,7 +148,7 @@ Every option, as the program prints it: [Command reference](https://holdi601.git
 ### Models
 
 `models` reads the unit list as `catalog` does, finds each unit's model
-(`.edm`, the nearest level of detail its `.lods` names) under the install's
+(`.edm`, and the levels of detail its `.lods` names) under the install's
 `Bazar\World\Shapes`, `CoreMods` and `Mods` and the mods in Saved Games, and
 writes a model pack the viewer draws in place of its figures:
 
@@ -166,8 +166,19 @@ writes a model pack the viewer draws in place of its figures:
   markers...) with `kind` and `type` `static`, so the viewer can tell them
   from units;
 - the collision shells as hit regions under `dm`;
-- three levels of detail per model (about 14,000 / 2,600 / 700 triangles for a
-  ground unit), positions in metres, x forward, y up, z right.
+- the game's own levels of detail, never simplified: `lod0` is the finest
+  level whole (every piece shown at rest, crew figures, light and effect
+  sprites left out), `lod1` the game's next level, `lod2` the first one after
+  it with at least 600 triangles. They come from the `.lods` chain (one file
+  per level) and from the level-of-detail nodes inside a model (the child the
+  game shows at that distance). Only a level the game does not have is made by
+  simplifying the one before (12,000 / 1,500 triangles at most; ships 30,000 /
+  4,000); each level's extras say which file it is (`source`) and whether it
+  was made (`simplified`);
+- a part over 65,000 vertices split for the viewer (`hull`, `hull.2`, ...; a
+  jointed part's pieces carry its joint), and each double-sided face (the same
+  corners both ways) kept once, the side facing out;
+- positions in metres, x forward, y up, z right.
 
 Units that share a model share one file (the others are its aliases). A run
 skips models that have not changed since the last one; `--force` rewrites

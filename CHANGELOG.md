@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0
+
+- `models` keeps the game's own levels of detail instead of simplifying every model to about 14,000 / 2,600 /
+  700 triangles: `lod0` is the finest level whole, `lod1` the game's next level and `lod2` the first one after it
+  with at least 600 triangles, read from the model's `.lods` chain (one `.edm` per level) and from the
+  level-of-detail nodes inside a model (the child shown at that distance). A level the game lacks is still made by
+  simplifying the one before (at most 12,000 / 1,500 triangles, ships 30,000 / 4,000). Each level node says which
+  file it came from (`source`) and whether it was made (`simplified`). Packs get much bigger (an F-16C about
+  10 MB, a CH-47F about 34 MB).
+- Parts over 65,000 vertices are split for the viewer (`hull`, `hull.2`, ...); a jointed part's pieces carry its
+  joint (`turret.2` turns with the turret).
+- The dark blotches over jets came from vertex clustering (gone with it) and from double-sided faces (the same
+  corners both ways): each such pair is kept once, the side facing away from the model's middle.
+- Spot-light sprites (`FakeSpotLightsNode`, versions 1 and 2) are read, so models like the FA-18C, CH-47F and
+  ships no longer end early or skip pieces after them.
+
 ## 0.7.1
 
 - A theatre too big for one .glb (4 GiB: TheChannel, Sinai, Afghanistan and Iraq with their buildings)

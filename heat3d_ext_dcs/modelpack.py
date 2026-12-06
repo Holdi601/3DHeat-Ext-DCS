@@ -5,7 +5,8 @@ Model pack: a folder with `model-pack.json` (`{format: "3dheat-model-pack", vers
 units: {<unit id>: {file, name, names, displayName, kind, type, domain, key, aliases, parts, box, pivots, length,
 width, height, tris, gear}}}`; `name` is the real vehicle's name, the same in every game's pack) and one
 `.glb` per unit. A unit's file has a root node `unit` (extras: the index entry) with children `lod0`, `lod1`,
-`lod2` (full, coarse, far), each holding one mesh node per part: `hull`, `gear` (a ground unit's wheels and tracks;
+`lod2` (full, coarse, far; extras {triangles, source, simplified}), each holding one mesh node per part (a part over
+`VERT_CAP` vertices in chunks `hull`, `hull.2`, ..., each with the part's extras): `hull`, `gear` (a ground unit's wheels and tracks;
 an aircraft's retractable landing gear, posed down, extras {retract: true, pivot}, the pivot the top centre of its
 box, and `gear: "retract"` in the index entry), `turret` (extras {joint: "yaw", pivot}), `gun` (extras {joint:
 "pitch", pivot, parent}) and `rotor` (extras {joint: "spin", pivot}); and an optional child `dm` with one node per
@@ -156,6 +157,99 @@ def cull_small(v: np.ndarray, f: np.ndarray, want: int) -> tuple[np.ndarray, np.
     return weld(v2, f2, 1e-6)
 
 
+#: The viewer packs a part's positions in 16 bits and its indices in u16: a part holds at most this many vertices;
+#: one over it is split in chunks `hull`, `hull.2`, ... (the viewer draws them alike, a jointed part's chunks with the
+#: same joint).
+VERT_CAP = 65000
+#: Triangles of a coarse and a far level the pack makes where the game has none (the full level is never cut).
+MADE = {"ground": (12000, 1500), "air": (12000, 1500), "heli": (12000, 1500), "sea": (30000, 4000)}
+#: A far level made by simplification keeps at least this many triangles (fewer only if the level before has fewer).
+FAR_MIN = 600
+
+
+def split_part(v: np.ndarray, f: np.ndarray, cap: int = VERT_CAP) -> list[tuple[np.ndarray, np.ndarray]]:
+    """A part as chunks of at most `cap` vertices each, its triangles in order (each whole, wound as it was): the
+    faces are taken in runs whose vertices stay under the cap."""
+    v = np.asarray(v)
+    f = np.asarray(f, np.int64).reshape(-1, 3)
+    if len(v) <= cap:
+        return [(v, f)]
+    out = []
+    k = 0
+    while k < len(f):
+        j = min(len(f), k + int(cap * 1.8))
+        used = np.unique(f[k:j])
+        while len(used) > cap and j - k > 1:
+            j = k + max(1, int((j - k) * 0.85))
+            used = np.unique(f[k:j])
+        # Grow again in small steps while there is room (the shrinking above can leave much of the cap unused).
+        while j < len(f):
+            step = max(1, (cap - len(used)) // 3)
+            more = np.unique(np.concatenate([used, f[j:j + step].reshape(-1)]))
+            if len(more) > cap:
+                break
+            used, j = more, min(len(f), j + step)
+        out.append((v[used], np.searchsorted(used, f[k:j]).astype(np.int64)))
+        k = j
+    return out
+
+
+def split_parts(parts: dict, cap: int = VERT_CAP) -> dict:
+    """{part: (verts, faces)} with every part over `cap` vertices split: `hull`, `hull.2`, `hull.3` ..."""
+    out = {}
+    for name, (v, f) in parts.items():
+        for k, chunk in enumerate(split_part(v, f, cap)):
+            out[name if k == 0 else f"{name}.{k + 1}"] = chunk
+    return out
+
+
+def untwin(v: np.ndarray, f: np.ndarray, centre: np.ndarray) -> np.ndarray:
+    """Drops the inward triangle of each double-sided pair (the same three corners, either winding: a plate modelled
+    as two faces): the one whose normal points towards the model's middle, as the viewer would draw it. The faces
+    left keep their order."""
+    f = np.asarray(f, np.int64).reshape(-1, 3)
+    if len(f) < 2:
+        return f
+    _, inv, cnt = np.unique(np.sort(f, 1), axis=0, return_inverse=True, return_counts=True)
+    inv = inv.reshape(-1)
+    dup = np.nonzero(cnt[inv] > 1)[0]
+    if not len(dup):
+        return f
+    tri = np.asarray(v, np.float64)[f[dup]]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    outward = ((tri.mean(1) - centre) * n).sum(1)
+    order = np.lexsort((-outward, inv[dup]))  # per pair (or group), the most outward first
+    g = inv[dup][order]
+    first = np.r_[True, g[1:] != g[:-1]]
+    keep = np.ones(len(f), bool)
+    keep[dup[order[~first]]] = False
+    return f[keep]
+
+
+def levels_of(levels: list[dict], domain: str) -> tuple[list[dict], list[bool]]:
+    """Three levels of detail from the game's own (finest first, one to three): kept whole, welded and split to fit
+    the viewer; a level the game lacks is simplified from the one before. Returns the levels and which were made."""
+    coarse, far = MADE.get(domain, MADE["ground"])
+    out = [{p: weld(*x) for p, x in lv.items() if len(x[1])} for lv in levels[:3]]
+    out = [{p: x for p, x in lv.items() if len(x[1])} for lv in out]
+    if out and out[0]:
+        allv = np.concatenate([v for v, _ in out[0].values()])
+        centre = (allv.min(0) + allv.max(0)) / 2
+        out = [{p: (v, untwin(v, f, centre)) for p, (v, f) in lv.items()} for lv in out]
+    made = [False] * len(out)
+    while len(out) < 3:
+        last = out[-1]
+        n = tris(last)
+        want = max(min(coarse if len(out) == 1 else far, n // 3), min(FAR_MIN, n))
+        out.append(simplify(last, want, domain) if want < n else last)
+        made.append(want < n)
+    return [split_parts(lv) for lv in out], made
+
+
+def base_part(name: str) -> str:
+    return name.split(".")[0]
+
+
 def lods_of(parts: dict, domain: str) -> list[dict]:
     """Three levels of detail, each simplified from the full-detail part set to its budget, 16-bit indexable."""
     out = []
@@ -198,8 +292,9 @@ class _Bin:
 
 
 def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset_extras: dict,
-                   dm: list | None = None) -> int:
-    """Writes one unit; `dm` is a list of (name, verts, faces, extras). Returns the file's size."""
+                   dm: list | None = None, lod_extras: list[dict] | None = None) -> int:
+    """Writes one unit; `dm` is a list of (name, verts, faces, extras). A part split in chunks (`hull.2`) carries
+    its part's extras. Returns the file's size."""
     b = _Bin()
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
@@ -215,12 +310,17 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
         nodes[parent].setdefault("children", []).append(len(nodes) - 1)
         return len(nodes) - 1
 
+    def rank(n: str):
+        b, _, k = n.partition(".")
+        return (PARTS.index(b) if b in PARTS else len(PARTS), int(k) if k.isdigit() else 0, n)
+
     for k, lod in enumerate(lods):
-        li = node(f"lod{k}", 0, extras={"triangles": tris(lod)})
-        for part in PARTS:
-            if part not in lod or not len(lod[part][1]):
+        li = node(f"lod{k}", 0, extras={"triangles": tris(lod), **((lod_extras or [{}] * 3)[k] if lod_extras else {})})
+        for name in sorted(lod, key=rank):
+            part = base_part(name)
+            if part not in PARTS or not len(lod[name][1]):
                 continue
-            v, f = lod[part]
+            v, f = lod[name]
             ex = None
             if part == "turret" and "turret" in pivots:
                 ex = {"joint": "yaw", "pivot": pivots["turret"]}
@@ -230,7 +330,7 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
                 ex = {"joint": "spin", "pivot": pivots["rotor"]}
             elif part == "gear" and "gear" in pivots:
                 ex = {"retract": True, "pivot": pivots["gear"]}
-            node(part, li, v, f, ex)
+            node(name, li, v, f, ex)
     if dm:
         di = node("dm", 0)
         for name, v, f, ex in dm:
@@ -287,14 +387,24 @@ class Pack:
 
     def add(self, unit: str, parts: dict, domain: str, kind: str, key: str = "", pivots: dict | None = None,
             aliases: list | None = None, dm: list | None = None, fingerprint: str = "", extra: dict | None = None,
-            anchor: str | None = None) -> dict:
-        """Simplifies `parts` ({part: (verts, faces)}, figure frame) to three levels and writes the unit."""
+            anchor: str | None = None, levels: list[tuple[str, dict]] | None = None) -> dict:
+        """Writes the unit: `levels` [(source, {part: (verts, faces)})], the game's own levels of detail finest
+        first, kept whole (a missing coarser one simplified from the one before); without them `parts` (figure
+        frame) simplified to three levels."""
         pivots = pivots or {}
-        parts = {p: weld(*parts[p]) for p in parts if len(parts[p][1])}
-        parts = {p: x for p, x in parts.items() if len(x[1])}
-        if not parts:
-            raise ValueError("no geometry")
-        lods = lods_of(parts, domain)
+        lod_extras = None
+        if levels:
+            lods, made = levels_of([lv for _src, lv in levels], domain)
+            if not lods[0]:
+                raise ValueError("no geometry")
+            srcs = [src for src, _lv in levels]
+            lod_extras = [{"source": srcs[min(k, len(srcs) - 1)], "simplified": made[k]} for k in range(3)]
+        else:
+            parts = {p: weld(*parts[p]) for p in parts if len(parts[p][1])}
+            parts = {p: x for p, x in parts.items() if len(x[1])}
+            if not parts:
+                raise ValueError("no geometry")
+            lods = lods_of(parts, domain)
         allv = np.concatenate([v for v, _ in lods[0].values()])
         lo, hi = allv.min(0), allv.max(0)
         base = re.sub(r"[^a-z0-9_.-]", "_", unit.lower())
@@ -303,14 +413,14 @@ class Pack:
         while fname in taken:  # units whose names differ only in case ("Container_20ft", "container_20ft")
             n += 1
             fname = f"{base}-{n}.glb"
-        retract = "gear" in pivots and "gear" in lods[0]
+        retract = "gear" in pivots and any(base_part(n) == "gear" for n in lods[0])
         meta = {
             "kind": kind, "type": kind + (" helicopter" if kind.startswith("heli") else ""), "domain": domain,
             "key": key, "anchor": anchor or ("centre" if domain in ("air",) else "ground"),
             "box": [round(float(x), 4) for x in (*lo, *hi)], "pivots": {p: v for p, v in pivots.items() if p != "gear"},
             "length": round(float(hi[0] - lo[0]), 3), "width": round(float(hi[2] - lo[2]), 3),
             "height": round(float(hi[1] - lo[1]), 3),
-            "parts": sorted(lods[0]), "tris": [tris(x) for x in lods], "dm": len(dm or []),
+            "parts": sorted({base_part(n) for n in lods[0]}), "tris": [tris(x) for x in lods], "dm": len(dm or []),
         }
         if retract:
             meta["gear"] = "retract"
@@ -318,7 +428,7 @@ class Pack:
             meta.update(extra)
         size = write_unit_glb(self.folder / fname, lods, pivots, {"unit": unit, **meta},
                               {"source": self.index["source"], "version": 1, "game": self.index["game"],
-                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm)
+                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm, lod_extras)
         self.bytes += size
         entry = {**meta, "file": fname, "aliases": sorted(set(aliases or [])), "fingerprint": fingerprint,
                  "gameBuild": self.index["gameBuild"], "source": self.index["source"],

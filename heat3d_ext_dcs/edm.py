@@ -382,6 +382,25 @@ def read_item(r: Reader, t: str, materials: list[Material]) -> object:
         _parents(r)
         r.arr("<f4", 12 * r.u32())  # one sprite per light
         return None
+    if t == "model::FakeSpotLightsNode":
+        r.text()
+        r.u32()
+        version = read_props(r).get("__VERSION__")
+        r.u32()
+        if r.u32() >= len(materials):
+            raise EdmError(f"material out of range at {r.o}")
+        _parents(r)
+        r.arr("<f4", 3)  # the beam's direction
+        n = r.u32()
+        if n > 4096:
+            raise EdmError(f"{n} spot lights at {r.o}")
+        for _ in range(n):  # one sprite per light: its place (3 doubles), colour, size and cone (10 floats), a flag
+            r.arr("<f8", 3)
+            r.arr("<f4", 10)
+            r.u8()
+            if version == 2:
+                r.arr("<f4", 3)  # and, in version 2, the light's own direction
+        return SPOT
     if t == "model::LightNode":
         r.text()
         r.u32()
@@ -399,6 +418,10 @@ def read_item(r: Reader, t: str, materials: list[Material]) -> object:
         r.u32()
         return None
     raise EdmError(f"render item {t!r} at {r.o}")
+
+
+#: What `read_item` gives for a spot-light sprite node: nothing drawn, but its layout is checked by what follows it.
+SPOT = object()
 
 
 # ---------------------------------------------------------------------------------------------------- file
@@ -468,7 +491,15 @@ def read(data: bytes, want: tuple[str, ...] = ("RENDER_NODES", "SHELL_NODES", "S
             at = r.o
             t = r.string()
             try:
-                items.append(read_item(r, t, materials))
+                item = read_item(r, t, materials)
+                if item is SPOT:
+                    # Spot-light sprites: their layout is read from files, not documented; one that does not end where
+                    # the next item, the next category or the file begins is passed over as an unknown item is.
+                    nxt = struct.unpack_from("<I", r.b, r.o)[0] if r.o + 4 <= len(r.b) else None
+                    if known and r.o != len(r.b) and nxt not in known and nxt not in cats:
+                        raise EdmError(f"spot lights not read whole at {at}")
+                    item = None
+                items.append(item)
                 k += 1
                 continue
             except EdmError as exc:
@@ -489,11 +520,11 @@ def read(data: bytes, want: tuple[str, ...] = ("RENDER_NODES", "SHELL_NODES", "S
 
 #: Render item types `read_item` reads, by name.
 ITEM_TYPES = {"model::RenderNode", "model::NumberNode", "model::SkinNode", "model::ShellNode", "model::SegmentsNode", "model::Connector",
-              "model::LightNode", "model::FakeOmniLightsNode"}
+              "model::LightNode", "model::FakeOmniLightsNode", "model::FakeSpotLightsNode"}
 
 
 def _sane(m) -> bool:
-    if m is None:
+    if m is None or m is SPOT:
         return True
     v, i = m.positions, m.indices
     return 3 <= v.shape[1] <= 64 and (not len(i) or (int(i.max()) < len(v) and len(i) % 3 == 0))
