@@ -7,8 +7,8 @@ and its pixel column 2 is there (fitted against the coast at five places from An
 10 km without borders puts the colour 5-10 km off by Batumi).
 The finest level found wins; where it has no tile (open sea) the coarser one is used.
 
-Only some theatres ship their colour this way (others keep it in clipmaps this reader does not read); for those
-`LandColour.find` gives None and the ground keeps its class colours.
+Only some theatres ship their colour this way; the others keep it in clipmaps (`clipmap.ClipmapColour`, the same
+`sample` / `image`). `find` gives whichever the theatre has, or None (the ground keeps its class colours).
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ CHUNK = 4_000_000
 NATURAL = ("land", "field", "forest", "rock", "beach", "town", "seabed")
 
 
-def colour_ground(level, lc: "LandColour", max_side: int = 4096, quality: int = 85) -> dict | None:
+def colour_ground(level, lc: "ColourSource", max_side: int = 4096, quality: int = 85) -> dict | None:
     """Gives the level's natural ground its colour from `lc`: per vertex (COLOR_0) and as one image over the ground's
     box (at most `max_side` pixels a side, JPEG) with texture coordinates. Returns the image as {"image": (bytes,
     mime), "metres_per_pixel", "size": [w, h]} for `glb.write`, or None when no ground is natural."""
@@ -56,7 +56,43 @@ def colour_ground(level, lc: "LandColour", max_side: int = 4096, quality: int = 
     return {"image": (buf.getvalue(), "image/jpeg"), "metres_per_pixel": step, "size": [int(nz), int(nx)]}
 
 
-class LandColour:
+def find(terrain: Path, season: str = "Summer", log=None) -> "ColourSource | None":
+    """The theatre's ground colour: its land tiles, else its clipmaps, else None."""
+    lc = LandColour.find(terrain, season)
+    if lc is not None:
+        return lc
+    from .clipmap import ClipmapColour
+
+    return ClipmapColour.find(terrain, season, log=log)
+
+
+class ColourSource:
+    """What `colour_ground` reads: `sample` (per point) and `image` (a box as one picture)."""
+
+    CHUNK = CHUNK
+
+    def finest(self) -> float:
+        """The metres a pixel covers at the finest level there is."""
+        raise NotImplementedError
+
+    def sample(self, x: np.ndarray, z: np.ndarray, step: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+        raise NotImplementedError
+
+    def image(self, x0: float, z0: float, x1: float, z1: float, max_side: int = 4096) -> tuple[np.ndarray, float]:
+        """The colour of the box as an image (rows along x from x0, columns along z from z0: u = (z - z0) / width,
+        v = (x - x0) / height), its longest side at most `max_side`; returns (RGB array, metres per pixel)."""
+        step = max(self.finest(), max(x1 - x0, z1 - z0) / max_side)
+        nx = max(1, int(np.ceil((x1 - x0) / step)))
+        nz = max(1, int(np.ceil((z1 - z0) / step)))
+        xs = x0 + (np.arange(nx) + 0.5) * step
+        zs = z0 + (np.arange(nz) + 0.5) * step
+        gx, gz = np.meshgrid(xs, zs, indexing="ij")
+        rgb, got = self.sample(gx.reshape(-1), gz.reshape(-1), step)
+        rgb[~got] = (40, 70, 95)  # no colour there: open sea
+        return rgb.reshape(nx, nz, 3), step
+
+
+class LandColour(ColourSource):
     def __init__(self, archive: Path):
         self.archive = Path(archive)
         self._zip = zipfile.ZipFile(self.archive)
@@ -155,16 +191,5 @@ class LandColour:
                 got[sel] = True
         return out, got
 
-    def image(self, x0: float, z0: float, x1: float, z1: float, max_side: int = 4096) -> tuple[np.ndarray, float]:
-        """The colour of the box as an image (rows along x from x0, columns along z from z0: u = (z - z0) / width,
-        v = (x - x0) / height), its longest side at most `max_side`; returns (RGB array, metres per pixel)."""
-        fine = min(self.levels)
-        step = max(self.pixel(fine), max(x1 - x0, z1 - z0) / max_side)
-        nx = max(1, int(np.ceil((x1 - x0) / step)))
-        nz = max(1, int(np.ceil((z1 - z0) / step)))
-        xs = x0 + (np.arange(nx) + 0.5) * step
-        zs = z0 + (np.arange(nz) + 0.5) * step
-        gx, gz = np.meshgrid(xs, zs, indexing="ij")
-        rgb, got = self.sample(gx.reshape(-1), gz.reshape(-1), step)
-        rgb[~got] = (40, 70, 95)  # no tile: open sea
-        return rgb.reshape(nx, nz, 3), step
+    def finest(self) -> float:
+        return self.pixel(min(self.levels))

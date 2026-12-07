@@ -194,8 +194,14 @@ writes a model pack the viewer draws in place of its figures:
   double-sided; material extras give `kind` (`paint`, `glass`, `emissive`,
   `track`, `decal`). A texture not found or not readable leaves its material
   the colour alone (counted in the run's output). Wing vapour and the inner
-  frame a damaged airframe shows are left out. `--no-textures` writes geometry
-  only;
+  frame a damaged airframe shows are left out. The full level (`lod0`) also
+  carries the material's normal map (`normalTexture`; the game's maps are
+  DirectX-style, so green is flipped to glTF's, and two-channel maps get their
+  blue rebuilt) and its `_RoughMet` map (`metallicRoughnessTexture`: R ambient
+  occlusion, also `occlusionTexture`, G roughness, B metal - the game's own
+  order), JPEG at most 512 pixels a side and about 2 MB a unit; `lod1` and
+  `lod2` draw the same materials without them. Older models' specular maps are
+  not read. `--no-textures` writes geometry only;
 - positions in metres, x forward, y up, z right.
 
 Units that share a model share one file (the others are its aliases). A run
@@ -219,11 +225,12 @@ holds the telemetry you load on top.
 | `water:<Level>` | every triangle the game marks as under the sea, laid flat at sea level |
 | `structure:<Level>` | the theatre's buildings as boxes, where the game places them |
 
-Where the theatre ships its land colour as tiles (`vfstextures/LandTextures<Season>.zip`: Caucasus), the natural
-ground (land, field, forest, rock, beach, town, seabed) takes the land's own colour: per vertex in `COLOR_0` and as
-one JPEG over the ground's box (at most 4,096 pixels a side; 39 m a pixel at best) with `TEXCOORD_0`. Runways,
-roads, rails and inland water keep their class colours. `--class-colours` keeps the class colours everywhere; the
-other theatres keep them until their colour (clipmaps) is read.
+The natural ground (land, field, forest, rock, beach, town, seabed) takes the land's own colour: per vertex in
+`COLOR_0` and as one JPEG over the ground's box (at most 4,096 pixels a side) with `TEXCOORD_0`. The colour is the
+theatre's land tiles where it ships them (`vfstextures/LandTextures<Season>.zip`: Caucasus, 39 m a pixel at best),
+else its clipmaps (`clipmaps/colortexture/<set>/*.clipmap`: every other theatre; the summer sets, down to 1 m a
+pixel where the theatre has them). Runways, roads, rails and inland water keep their class colours.
+`--class-colours` keeps the class colours everywhere.
 
 The colours show with **Captured colour** in the viewer's Background / level panel:
 

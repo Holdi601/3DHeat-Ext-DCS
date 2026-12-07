@@ -196,7 +196,7 @@ SPEC = Spec(
         key="dcs", label="DCS World", find=_find, subdir="dcs", build=_build,
         maps=_maps, extract=_extract,
         existing_outputs=_existing,
-        output_version="0.9.0",
+        output_version="0.10.0",
         platforms=("windows-x64", "linux-x64"),
         **_content_hooks(contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items),
     )],

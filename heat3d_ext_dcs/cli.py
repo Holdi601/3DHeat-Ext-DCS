@@ -158,11 +158,12 @@ def cmd_level(args) -> int:
     path = out / f"{name}.glb"
     ground_colour = None
     if not args.class_colours:
-        from .landcolour import LandColour, colour_ground
+        from . import landcolour
 
-        lc = LandColour.find(t.folder)
+        lc = landcolour.find(t.folder, log=lambda m: print(m, file=sys.stderr))
         if lc is not None:
-            ground_colour = colour_ground(level, lc)
+            ground_colour = landcolour.colour_ground(level, lc)
+            getattr(lc, "close", lambda: None)()
     size = glb.write(path, parts, images=[ground_colour["image"]] if ground_colour else None)
 
     places = []
@@ -221,7 +222,8 @@ def cmd_level(args) -> int:
         "classes": level.classes,
         "colours": {k: list(v) for k, v in COLOURS.items()},
         "ground_colour": None if ground_colour is None else {
-            "source": "the theatre's land textures", "classes": list(NATURAL_CLASSES),
+            "source": "the theatre's clipmaps" if type(lc).__name__ == "ClipmapColour" else "the theatre's land textures",
+            "classes": list(NATURAL_CLASSES),
             "metres_per_pixel": round(ground_colour["metres_per_pixel"], 2), "image": ground_colour["size"]},
         "towns_on_land": f"{on_land} of {len(places)}" if proj else None,
         "towns": places,

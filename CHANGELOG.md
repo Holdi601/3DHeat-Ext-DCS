@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+- `level` colours the natural ground with the land's own colour on every theatre: besides the land tiles
+  (Caucasus), the colour kept in clipmaps (`clipmaps/colortexture/<set>/*.clipmap`, formats 3 and 4, BC1/BC3
+  tiles of 256 or 512 pixels in a mip pyramid) is read, the summer sets, the sharpest one there is for each
+  point. Same output as Caucasus: per vertex and one ground image; the `.json`'s `ground_colour` names the source.
+- `models` writes normal and roughness/metal maps for the full level (`lod0`): `normalTexture` (green flipped
+  from the game's DirectX-style maps, blue rebuilt for two-channel maps) and the `_RoughMet` map as
+  `metallicRoughnessTexture` (and `occlusionTexture`: R occlusion, G roughness, B metal), JPEG at most 512 px,
+  about 2 MB a unit; a livery's own normal and roughness/metal maps replace the model's. `lod1`/`lod2` use
+  copies of those materials without the maps. Base colours and liveries as in 0.9.0.
+- Materials marker 2 (`asset.extras.textures`): packs made before are rewritten. Output version 0.10.0.
+
 ## 0.9.0
 
 - `models` writes base colours: each part has one primitive per material with `TEXCOORD_0`, `COLOR_0` (the

@@ -121,7 +121,8 @@ def test_looks_from_materials():
     assert looks[solid].alpha == "OPAQUE"
     assert looks[glass].alpha == "BLEND" and looks[glass].kind == "glass"
     assert looks[gone].texture == "" and looks[gone].colour == textures.FALLBACK and lk.missing == {"nowhere"}
-    mats, images, mat_of = lk.gltf({body: 100, net: 10, glass: 5, gone: 1})
+    mats, images, mat_of, far_of = lk.gltf({body: 100, net: 10, glass: 5, gone: 1})
+    assert mat_of == far_of  # no normal or roughness/metal maps: one material a look
     assert len(images) == 3  # body, net, canopy
     assert {m for _, m in images} == {"image/jpeg", "image/png"}
     assert mats[mat_of[net]]["alphaMode"] == "MASK" and mats[mat_of[glass]]["alphaMode"] == "BLEND"

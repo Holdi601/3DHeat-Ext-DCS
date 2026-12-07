@@ -16,7 +16,10 @@ own origin.
 
 A textured unit (asset extras `textures`: `TEXTURES_VERSION`) has one primitive per material on a part's shared
 vertices (POSITION, TEXCOORD_0, COLOR_0 unsigned-byte RGBA = the material's colour), the primitive with the most
-triangles first, glTF `materials`, and its images embedded (`textures.py`), shared by lod0-lod2. While a part is
+triangles first, glTF `materials`, and its images embedded (`textures.py`), base colours shared by lod0-lod2.
+Since materials marker 2, lod0's materials also carry the game's normal map (`normalTexture`) and roughness/metal
+map (`metallicRoughnessTexture`, `occlusionTexture`) where it has them; lod1 and lod2 draw the same looks with a
+copy of each such material without those maps. While a part is
 prepared its faces carry a fourth column: a face id into the level's corner table, then (`textured`) its look.
 
 Catalogue: `catalog.json` (`{format: "3dheat-catalog", version: 1, game, gameBuild, source, items: [{id, kind,
@@ -40,7 +43,7 @@ PACK_FORMAT = "3dheat-model-pack"
 CATALOG_FORMAT = "3dheat-catalog"
 PARTS = ("hull", "gear", "turret", "gun", "rotor")
 #: The materials marker a textured unit's file carries (asset extras `textures`); see textures.TEXTURES_VERSION.
-TEXTURES_VERSION = 1
+TEXTURES_VERSION = 2
 #: Triangles per level of detail (full, coarse, far), by domain.
 BUDGET = {"person": (8000, 2000, 500), "ground": (14000, 2600, 700), "air": (16000, 3000, 800),
           "heli": (16000, 3000, 800), "sea": (30000, 6000, 1500), "item": (3000, 800, 200)}
@@ -417,16 +420,19 @@ class _Bin:
 def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset_extras: dict,
                    dm: list | None = None, lod_extras: list[dict] | None = None, looks: dict | None = None) -> int:
     """Writes one unit; `dm` is a list of (name, verts, faces, extras). A part split in chunks (`hull.2`) carries
-    its part's extras. `looks` ({"materials", "images" [(bytes, mime)], "material", "colour"}) for textured parts.
+    its part's extras. `looks` ({"materials", "images" [(bytes, mime)], "material", "material_far", "colour"}) for
+    textured parts: lod0 draws with "material" (normal and roughness/metal maps), lod1/lod2 with "material_far".
     Returns the file's size."""
     b = _Bin()
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
 
-    def node(name: str, parent: int, v=None, f=None, extras=None) -> int:
+    far = {**looks, "material": looks.get("material_far", looks["material"])} if looks else looks
+
+    def node(name: str, parent: int, v=None, f=None, extras=None, lod: int = 0) -> int:
         n: dict = {"name": name}
         if v is not None and len(f):
-            meshes.append(b.mesh(v, f, looks))
+            meshes.append(b.mesh(v, f, looks if lod == 0 else far))
             n["mesh"] = len(meshes) - 1
         if extras:
             n["extras"] = extras
@@ -454,7 +460,7 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
                 ex = {"joint": "spin", "pivot": pivots["rotor"]}
             elif part == "gear" and "gear" in pivots:
                 ex = {"retract": True, "pivot": pivots["gear"]}
-            node(name, li, v, f, ex)
+            node(name, li, v, f, ex, lod=k)
     if dm:
         di = node("dm", 0)
         for name, v, f, ex in dm:
@@ -542,6 +548,7 @@ class Pack:
         gl = None
         if looks is not None:
             usage: dict = {}
+            near: set = set()
             for k, lod in enumerate(lods):
                 for _v, f in lod.values():
                     f = np.asarray(f)
@@ -549,9 +556,11 @@ class Pack:
                         ks, cnt = np.unique(f[:, 3], return_counts=True)
                         for a, c in zip(ks.tolist(), cnt.tolist()):
                             usage[a] = usage.get(a, 0) + (c if k == 0 else 1)
+                        if k == 0:
+                            near.update(ks.tolist())
             if usage:
-                mats, images, mat_of = looks.gltf(usage)
-                gl = {"materials": mats, "images": images, "material": mat_of,
+                mats, images, mat_of, far_of = looks.gltf(usage, near)
+                gl = {"materials": mats, "images": images, "material": mat_of, "material_far": far_of,
                       "colour": {k: looks.looks[k].colour for k in usage}}
         lo, hi = allv.min(0), allv.max(0)
         base = re.sub(r"[^a-z0-9_.-]", "_", unit.lower())

@@ -30,10 +30,13 @@ from pathlib import Path
 import numpy as np
 
 #: Bump when what the pack writes for materials changes (part of every unit's fingerprint).
-TEXTURES_VERSION = 1
+TEXTURES_VERSION = 2
 MAX_SIDE = 1024
 MIN_SIDE = 128
 BUDGET = 3_000_000
+#: Normal and roughness/metal maps: longest side, and all of a unit's together (lod0 only).
+MAP_SIDE = 512
+MAP_BUDGET = 2_000_000
 IMAGE_EXT = (".dds", ".tga", ".png", ".bmp", ".jpg", ".jpeg")
 #: Colour of a material with no readable texture (sRGB, 0-255).
 FALLBACK = (150, 150, 145, 255)
@@ -154,12 +157,19 @@ class Livery:
     #: material name (lower) -> (texture name, found in the livery itself)
     diffuse: dict = field(default_factory=dict)
     files: dict = field(default_factory=dict)  # stem -> Source
+    #: slot (1 normals, 2 roughness/metal) -> {material name (lower) -> (texture name, found in the livery itself)}
+    maps: dict = field(default_factory=dict)
 
 
-def parse_description(text: str) -> dict:
+#: A livery's slot names, as its description.lua writes them, by EDM texture slot.
+_SLOT_NAMES = {"0": 0, "DIFFUSE": 0, "1": 1, "NORMAL_MAP": 1, "2": 2, "SPECULAR": 2, "ROUGHNESS_METALLIC": 2}
+
+
+def parse_description(text: str, slot: int = 0) -> dict:
+    """{material name (lower): (texture, found in the livery itself)} for one texture slot (0 the base colour)."""
     out = {}
-    for mat, slot, tex, glob in _LIVERY_RX.findall(text):
-        if slot.strip() in ("0", "DIFFUSE"):
+    for mat, name, tex, glob in _LIVERY_RX.findall(text):
+        if _SLOT_NAMES.get(name.strip().upper()) == slot:
             out.setdefault(mat.lower(), (tex, glob.lower() == "false"))
     return out
 
@@ -186,6 +196,7 @@ def _livery_from(entry: Path) -> Livery | None:
     except (OSError, zipfile.BadZipFile):
         return None
     lv.diffuse = parse_description(text)
+    lv.maps = {k: parse_description(text, k) for k in (1, 2)}
     return lv if lv.diffuse else None
 
 
@@ -292,6 +303,41 @@ def encode(im, alpha: bool, quality: int = 85) -> tuple[bytes, str]:
     return buf.getvalue(), "image/jpeg"
 
 
+def normal_map(im):
+    """A DCS normal map (a PIL image as `decode` gives it) as a glTF one: RGB, +Y up (DCS's maps are DirectX-style,
+    green down: checked on its own maps, whose slopes add up without curl only so), Z rebuilt from X and Y. Two
+    channel maps (BC5: R, G and B = 0; DXT5 "nm": X in alpha, R blank) are read as such."""
+    from PIL import Image
+
+    a = np.asarray(im.convert("RGBA"), np.float32)
+    r, g, al = a[..., 0], a[..., 1], a[..., 3]
+    x = al if (r.std() < 2 and r.mean() > 250 and al.std() > 2) else r
+    nx = x / 127.5 - 1
+    ny = 1 - g / 127.5  # green flipped
+    nz = np.sqrt(np.clip(1 - nx * nx - ny * ny, 0, 1))
+    out = np.stack([nx, ny, nz], -1) * 127.5 + 127.5
+    return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8), "RGB")
+
+
+def roughmet_map(im) -> tuple[object, bool]:
+    """A DCS `_RoughMet` map (R ambient occlusion, G roughness, B metal - glTF's own order, so kept as is) as RGB,
+    and whether its R holds occlusion (not blank)."""
+    from PIL import Image
+
+    a = np.asarray(im.convert("RGB"), np.uint8).copy()
+    r = a[..., 0]
+    occl = bool(r.min() < 245)
+    if not occl:
+        a[..., 0] = 255
+    return Image.fromarray(a, "RGB"), occl
+
+
+def is_roughmet(name: str) -> bool:
+    """Whether a slot-2 texture is a roughness/metal map (older models keep a specular map there, not read)."""
+    st = _stem(name)
+    return "roughmet" in st or st.endswith(("_rm", "_rmo", "_orm"))
+
+
 # ------------------------------------------------------------------------------------------------ looks
 
 @dataclass
@@ -305,6 +351,14 @@ class Look:
     double: bool = False
     factor: tuple = (1.0, 1.0, 1.0, 1.0)
     colour: tuple = FALLBACK  # sRGB 0-255 RGBA, the COLOR_0 of its vertices
+    normal: str = ""  # key into Looks._maps ("" none): the normal map (lod0 only)
+    mr: str = ""  # key into Looks._maps: the roughness/metal map (lod0 only)
+
+
+def json_copy(d):
+    import json
+
+    return json.loads(json.dumps(d))
 
 
 def _srgb_to_linear(c: float) -> float:
@@ -319,19 +373,48 @@ class Looks:
         self.looks: list[Look] = []
         self._by_key: dict = {}
         self._img: dict[str, object] = {}  # texture key -> decoded RGBA (MAX_SIDE) or None
+        self._maps: dict[str, object] = {}  # "n:"/"r:" texture key -> glTF-ready RGB (MAP_SIDE) or None
+        self._occl: dict[str, bool] = {}  # "r:" key -> its R holds occlusion
         self.missing: set[str] = set()
         self.bad: set[str] = set()
+
+    def _source(self, name: str, from_livery: bool):
+        src = None
+        if from_livery and self.livery is not None:
+            src = self.livery.files.get(_stem(name))
+        if src is None and self.index is not None:
+            src = self.index.find(name, self.module)
+        return src
+
+    def _map(self, name: str, from_livery: bool, kind: str) -> str:
+        """The key of a normal ("n") or roughness/metal ("r") map, "" when it cannot be read (not counted: the
+        material is drawn all the same)."""
+        key = f"{kind}:" + ("livery:" if from_livery else "") + _stem(name)
+        if key not in self._maps:
+            im = None
+            src = self._source(name, from_livery)
+            if src is not None:
+                try:
+                    im = decode(src.read(), MAP_SIDE)
+                except (OSError, zipfile.BadZipFile):
+                    im = None
+            if im is not None:
+                try:
+                    if kind == "n":
+                        im = normal_map(im)
+                    else:
+                        im, self._occl[key] = roughmet_map(im)
+                except (ValueError, TypeError):
+                    im = None
+            self._maps[key] = im
+        return key if self._maps[key] is not None else ""
 
     def _texture(self, name: str, from_livery: bool):
         """(key, decoded image or None)."""
         key = ("livery:" if from_livery else "") + _stem(name)
         if key in self._img:
             return key, self._img[key]
-        src = None
-        if from_livery and self.livery is not None:
-            src = self.livery.files.get(_stem(name))
-        if src is None and self.index is not None:
-            src = self.index.find(name, self.module)
+        src = self._source(name, from_livery)
         im = None
         if src is None:
             self.missing.add(_stem(name))
@@ -356,7 +439,17 @@ class Looks:
             from_livery = False
         mtype = (m.material or "") if m is not None else ""
         blending = m.blending if m is not None else 0
-        key = (mtype, lname, _stem(diffuse), from_livery, blending, getattr(m, "decal", 0))
+        maps = {}
+        for slot in (1, 2):
+            name = (m.slots.get(slot) or "") if m is not None else ""
+            own = False
+            lv = self.livery.maps.get(slot, {}).get(lname) if self.livery is not None and name else None
+            if lv and lv[0] and lv[0].lower() != "empty":
+                name, own = lv[0], lv[1]
+            if name and name.lower() != "empty" and (slot == 1 or is_roughmet(name)):
+                maps[slot] = (name, own)
+        key = (mtype, lname, _stem(diffuse), from_livery, blending, getattr(m, "decal", 0),
+               tuple((k, _stem(n), o) for k, (n, o) in sorted(maps.items())))
         if key in self._by_key:
             return self._by_key[key]
         lk = Look(m.name if m is not None else "default")
@@ -417,6 +510,11 @@ class Looks:
             lk.factor = tuple(_srgb_to_linear(c / 255) for c in lk.colour[:3]) + (lk.colour[3] / 255,)
         if tint != 1.0 and lk.texture:
             lk.factor = (min(1.0, tint),) * 3 + (lk.factor[3],)
+        if lk.texture and lk.kind != "emissive":
+            if 1 in maps:
+                lk.normal = self._map(*maps[1], "n")
+            if 2 in maps:
+                lk.mr = self._map(*maps[2], "r")
         self.looks.append(lk)
         self._by_key[key] = len(self.looks) - 1
         return self._by_key[key]
@@ -425,9 +523,11 @@ class Looks:
         """Look index per material of an EDM file (as its faces' material indices index it)."""
         return np.array([self.look(m) for m in materials] or [0], np.int64)
 
-    def gltf(self, usage: dict) -> tuple[list[dict], list[tuple[bytes, str]], dict]:
-        """glTF materials and images for the looks used (`usage`: look index -> triangles drawn, finest level);
-        returns (materials, images [(bytes, mime)], look index -> material index)."""
+    def gltf(self, usage: dict, near: set | None = None) -> tuple[list[dict], list[tuple[bytes, str]], dict, dict]:
+        """glTF materials and images for the looks used (`usage`: look index -> triangles drawn, finest level;
+        `near`: the looks lod0 draws, which get their normal and roughness/metal maps - default all); returns
+        (materials, images [(bytes, mime)], look index -> material index for lod0, the same for lod1/lod2: a look
+        with maps has a second material without them there)."""
         used = sorted(usage, key=lambda k: -usage[k])
         tex_use: dict[str, int] = {}
         alpha_of: dict[str, bool] = {}
@@ -470,27 +570,89 @@ class Looks:
             encode_all()
         images = [enc[t] for t in order]
         img_index = {t: i for i, t in enumerate(order)}
-        mats, mat_of = [], {}
+        maps = self._encode_maps(usage, near)
+        for t, data in maps.items():
+            img_index[t] = len(images)
+            images.append(data)
+        mats, mat_of, far_of = [], {}, {}
         for k in sorted(usage):
             lk = self.looks[k]
-            m: dict = {"name": lk.name[:64] or f"m{k}",
-                       "pbrMetallicRoughness": {"baseColorFactor": [round(x, 4) for x in lk.factor],
-                                                "metallicFactor": 0.0, "roughnessFactor": 0.8}}
-            if lk.texture:
-                m["pbrMetallicRoughness"]["baseColorTexture"] = {"index": img_index[lk.texture]}
-            if lk.alpha != "OPAQUE":
-                m["alphaMode"] = lk.alpha
-                if lk.alpha == "MASK":
-                    m["alphaCutoff"] = lk.cutoff
-                if lk.alpha == "BLEND" and lk.texture and enc[lk.texture][1] == "image/jpeg":
-                    m["pbrMetallicRoughness"]["baseColorFactor"][3] = round(lk.colour[3] / 255, 4)
-            if lk.alpha == "MASK" and lk.texture and enc[lk.texture][1] == "image/jpeg":
-                m.pop("alphaMode", None)
-                m.pop("alphaCutoff", None)
-            if lk.double:
-                m["doubleSided"] = True
-            if lk.kind:
-                m["extras"] = {"kind": lk.kind}
-            mat_of[k] = len(mats)
+            m = self._material(k, lk, img_index, enc)
+            mat_of[k] = far_of[k] = len(mats)
             mats.append(m)
-        return mats, images, mat_of
+            near_maps = (lk.normal in maps, lk.mr in maps)
+            if any(near_maps) and (near is None or k in near):
+                full = json_copy(m)
+                pbr = full["pbrMetallicRoughness"]
+                if near_maps[0]:
+                    full["normalTexture"] = {"index": img_index[lk.normal], "texCoord": 0, "scale": 1}
+                if near_maps[1]:
+                    pbr["metallicRoughnessTexture"] = {"index": img_index[lk.mr]}
+                    pbr["metallicFactor"] = 1.0
+                    pbr["roughnessFactor"] = 1.0
+                    if self._occl.get(lk.mr):
+                        full["occlusionTexture"] = {"index": img_index[lk.mr]}
+                mat_of[k] = len(mats)
+                mats.append(full)
+        return mats, images, mat_of, far_of
+
+    def _encode_maps(self, usage: dict, near: set | None) -> dict:
+        """Normal and roughness/metal maps of the looks lod0 draws, JPEG (q 90) at most `MAP_SIDE`, all within
+        `MAP_BUDGET` (the least used halve first)."""
+        use: dict[str, int] = {}
+        for k, n in usage.items():
+            if near is not None and k not in near:
+                continue
+            lk = self.looks[k]
+            for t in (lk.normal, lk.mr):
+                if t and self._maps.get(t) is not None:
+                    use[t] = use.get(t, 0) + n
+        order = sorted(use, key=lambda t: -use[t])
+        side = {t: MAP_SIDE if i < 6 else MAP_SIDE // 2 for i, t in enumerate(order)}
+        enc: dict[str, tuple[bytes, str]] = {}
+
+        def encode_all():
+            from PIL import Image
+
+            for t in order:
+                im = self._maps[t]
+                if max(im.size) > side[t]:
+                    k = side[t] / max(im.size)
+                    im = im.resize((max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
+                enc[t] = encode(im, False, 90)
+
+        encode_all()
+        for _ in range(8):
+            if sum(len(b) for b, _ in enc.values()) <= MAP_BUDGET:
+                break
+            big = [t for t in reversed(order) if side[t] > MIN_SIDE // 2]
+            if not big:
+                break
+            top = max(side[t] for t in big)
+            for t in big:
+                if side[t] == top:
+                    side[t] //= 2
+                    break
+            encode_all()
+        return {t: enc[t] for t in order}
+
+    def _material(self, k: int, lk: Look, img_index: dict, enc: dict) -> dict:
+        m: dict = {"name": lk.name[:64] or f"m{k}",
+                   "pbrMetallicRoughness": {"baseColorFactor": [round(x, 4) for x in lk.factor],
+                                            "metallicFactor": 0.0, "roughnessFactor": 0.8}}
+        if lk.texture:
+            m["pbrMetallicRoughness"]["baseColorTexture"] = {"index": img_index[lk.texture]}
+        if lk.alpha != "OPAQUE":
+            m["alphaMode"] = lk.alpha
+            if lk.alpha == "MASK":
+                m["alphaCutoff"] = lk.cutoff
+            if lk.alpha == "BLEND" and lk.texture and enc[lk.texture][1] == "image/jpeg":
+                m["pbrMetallicRoughness"]["baseColorFactor"][3] = round(lk.colour[3] / 255, 4)
+        if lk.alpha == "MASK" and lk.texture and enc[lk.texture][1] == "image/jpeg":
+            m.pop("alphaMode", None)
+            m.pop("alphaCutoff", None)
+        if lk.double:
+            m["doubleSided"] = True
+        if lk.kind:
+            m["extras"] = {"kind": lk.kind}
+        return m
