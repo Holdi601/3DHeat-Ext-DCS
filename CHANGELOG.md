@@ -19,6 +19,10 @@
   arguments 40, 41 or 37 turn through a full turn (the Gazelle's fenestron and one Gazelle model's main rotor use
   37). Blades a model shows only when stopped (argument 40 below 0; the AH-64's and AH-1's blur disc from 0 up) are
   drawn: those helicopters had no main rotor blades.
+- `models` adds the weapons (missiles, rockets, bombs, drop tanks) under the type names recordings give them
+  (Tacview's `AIM_120C`, `Mk-82`), domain `missile`, anchored at their centre: the plain-Lua declarations of the
+  install's and the mods' weapon packs with their model, and the core weapons `wsTypes.lua` lists, the name its
+  comment gives as an alias, their model by file name. About 450 on a full install. `--no-weapons` leaves them out.
 - Levels are unchanged (output version stays 0.10.0); run `catalog` and `models` again to add the core units
   (`models --force` to rewrite the units already in the pack with the two fixes above).
 

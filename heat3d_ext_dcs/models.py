@@ -905,7 +905,8 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
                               for lv, _want in picked]
             key = first.get("key") or first.get("name") or first["id"]
             entry = pack.add(first["id"], got["parts"], domain, first.get("class") or domain, key=key,
-                             pivots=got["pivots"], aliases=[u["id"] for u in rest], dm=got["dm"], fingerprint=fp,
+                             pivots=got["pivots"], dm=got["dm"], fingerprint=fp,
+                             aliases=[u["id"] for u in rest] + [a for u in units for a in u.get("aliases", [])],
                              extra={"name": first.get("name") or first["id"], "model": path.name,
                                     **({"partial": stopped} if stopped else {})},
                              levels=[(lv[0], lv[2]["parts"], want, c) for (lv, want), c in zip(picked, lv_corners)],

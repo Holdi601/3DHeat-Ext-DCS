@@ -597,7 +597,7 @@ class Pack:
         retract = "gear" in pivots and any(base_part(n) == "gear" for n in lods[0])
         meta = {
             "kind": kind, "type": kind + (" helicopter" if kind.startswith("heli") else ""), "domain": domain,
-            "key": key, "anchor": anchor or ("centre" if domain in ("air",) else "ground"),
+            "key": key, "anchor": anchor or ("centre" if domain in ("air", "missile") else "ground"),
             "box": [round(float(x), 4) for x in (*lo, *hi)], "pivots": {p: v for p, v in pivots.items() if p not in ("gear", "spin")},
             "length": round(float(hi[0] - lo[0]), 3), "width": round(float(hi[2] - lo[2]), 3),
             "height": round(float(hi[1] - lo[1]), 3),

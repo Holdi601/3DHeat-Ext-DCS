@@ -227,6 +227,79 @@ def core_units(dcs: Path, have: set[str]) -> list[dict]:
     return out
 
 
+#: A weapon's declaration in plain Lua (the weapon packs of CoreMods and mods): its type name, then its model.
+_WEAPON_DECL = re.compile(r'\bname\s*=\s*"([^"]+)"(?:(?!\bname\s*=).){0,1500}?\bmodel\s*=\s*"([^"]+)"', re.S)
+_WEAPON_CLASS = re.compile(r'class_name\s*=\s*"([^"]+)"')
+#: The core weapons' type names (`wsTypes.lua`, from its air-to-air missiles on: missiles, rockets, bombs, tanks and
+#: containers), each with the name its comment gives (`Mk_82 = 31; -- Mk-82`).
+_WS_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\d+\s*;\s*(?:--\s*([^'\n(]*))?", re.M)
+_WS_SECTIONS = [(re.compile(r"Air-to-Air Missiles|Unguided rockets|Air-to-Surface Missiles|Surface-to-Air Missiles|"
+                            r"Surface-to-Surface Missiles|Added missiles"), "missile"),
+                (re.compile(r"Bombs\."), "bomb"), (re.compile(r"Контейнеры и баки|Гидры"), "store")]
+
+
+def _weapon_class(text: str, name: str) -> str:
+    low = name.lower()
+    if re.search(r"tank|ptb|fuel|pod|container|lau|cont", low):
+        return "store"
+    if re.search(r"bomb|gbu|mk_?8\d|mk-8\d|cbu|kab|fab|ofab|rbk|bdu|blu|sab|zab|betab|durandal|bl755|samp|mk_?20|"
+                 r"rockeye|bk90", low):
+        return "bomb"
+    return "missile"
+
+
+def weapon_units(dcs: Path, extra: list[Path], have: set[str]) -> list[dict]:
+    """Weapons as units of a model pack (domain `missile`), under the type names recordings give them (Tacview's
+    `AIM_120C`, `Mk-82`): the plain-Lua declarations of the install's and the mods' weapon packs with their model,
+    and the core weapons `wsTypes.lua` lists (their declarations are packed) with the name its comment gives, their
+    model found by name (`models.shape_by_name`). Not part of the catalogue: its weapons are the range data."""
+    out: dict[str, dict] = {}
+    roots = [dcs / "CoreMods", dcs / "Mods", dcs / "Scripts" / "Database"] + [Path(x) / "Mods" for x in extra]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for f in sorted(root.rglob("*.lua")):
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "wAmmunition" not in text and "shape_table_data" not in text:
+                continue
+            for m in _WEAPON_DECL.finditer(text):
+                name, model = m.group(1).strip(), m.group(2).strip()
+                if not name or name in have or name in out or not model:
+                    continue
+                cm = _WEAPON_CLASS.search(m.group(0))
+                cls = "bomb" if cm and cm.group(1) in ("wAmmunitionBallute", "wAmmunitionCluster") else _weapon_class(m.group(0), name)
+                out[name] = {"id": name, "name": name, "shape": model, "class": cls,
+                             "aliases": [name.replace("_", "-")] if "_" in name else []}
+    ws = dcs / "Scripts" / "Database" / "wsTypes.lua"
+    try:
+        text = ws.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    cls = None
+    for line in text.splitlines():
+        if line.lstrip().startswith("--"):
+            for rx, c in _WS_SECTIONS:
+                if rx.search(line):
+                    cls = c
+            continue
+        m = _WS_LINE.match(line)
+        if not m or cls is None:
+            continue
+        name, said = m.group(1), (m.group(2) or "").strip().split("  ")[0].strip()
+        if name in have or name in out or re.search(r"^(MBD|BD|PU|APU|LAU_88|MER|TER|BRU|O25|O_25)", name):
+            continue
+        aliases = sorted({a for a in (name.replace("_", "-"), said) if a and a != name})
+        out[name] = {"id": name, "name": said or name, "shape": "", "class": "store" if cls == "store" and
+                     re.search(r"(?i)tank|ptb|fuel", name) else (cls if cls != "store" else _weapon_class("", name)),
+                     "aliases": aliases}
+    return [{"id": w["id"], "kind": "vehicle", "name": w["name"], "short": "", "class": w["class"], "domain": "missile",
+             "nation": "", "key": w["name"], "shape": w["shape"], "weapons": [], "attributes": [], "numbers": {},
+             "core": True, "aliases": w["aliases"]} for w in out.values()]
+
+
 def fill_shapes(dcs: Path, extra: list[Path], items: list[dict]) -> None:
     """The model of units whose Lua sets `<T>.visual.shape` field by field, which the table reading misses."""
     from .models import roots_of, shapes_from_lua
@@ -305,6 +378,8 @@ def cmd_models(args) -> int:
     print(f"reading the unit list of {dcs} ...", flush=True)
     items = build(dcs, extra)
     fill_shapes(dcs, extra, items)
+    if not args.no_weapons:
+        items += weapon_units(dcs, extra, {it["id"] for it in items})
     only = {u.strip() for u in args.units.split(",")} if args.units else None
     what = {w.strip().lower() for w in args.only.split(",") if w.strip()} if args.only else None
     stats = models.build(dcs, extra, out, items, game_build(dcs), source(), only=only,
@@ -334,6 +409,7 @@ def add_verbs(sub) -> None:
     p.add_argument("-o", "--out", help="the pack folder (default <HEAT3D_LEVELS>/model-packs/dcs)")
     p.add_argument("--dcs", help="the DCS World folder")
     p.add_argument("--units", help="only these type names, comma separated")
+    p.add_argument("--no-weapons", action="store_true", help="units only, no missiles, bombs, rockets or tanks")
     p.add_argument("--only", help="only units of these domains or classes, comma separated (air, heli, ground, sea, "
                                   "static, mbt...)")
     p.add_argument("--force", action="store_true", help="rewrite models that are up to date too")

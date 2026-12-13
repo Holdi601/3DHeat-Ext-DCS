@@ -165,6 +165,9 @@ writes a model pack the viewer draws in place of its figures:
   5) as a part of its own, `gear`, posed down with its doors open, with node
   extras `{retract: true, pivot}` (the top centre of the gear's box) and
   `gear: "retract"` in the pack's index; the hull keeps the gear bays shut;
+- the weapons (missiles, rockets, bombs, drop tanks) as units of domain
+  `missile` under the type names recordings give them (`AIM_120C`, `Mk-82`),
+  `--no-weapons` to leave them out;
 - static objects (buildings, barriers, containers, cargo, FARP pieces,
   markers...) with `kind` and `type` `static`, so the viewer can tell them
   from units;

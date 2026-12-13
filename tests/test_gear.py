@@ -89,3 +89,30 @@ def test_a_core_unit_found_by_its_file_name(tmp_path):
     assert name("Hawk ln") == []
     assert name("T-72BXYZ") == []
     assert name("") == []
+
+
+def test_weapons_as_pack_units_by_their_recorded_names(tmp_path):
+    """Weapons for the model pack (domain `missile`): a weapon pack's plain-Lua declaration with its model, and the
+    core weapons `wsTypes.lua` lists from its missiles on, with the name the comment gives as an alias; racks are not
+    weapons, aircraft above the weapon sections are not taken."""
+    from heat3d_ext_dcs.gear import weapon_units
+
+    pack = tmp_path / "CoreMods" / "aircraft" / "WeaponPack"
+    pack.mkdir(parents=True)
+    (pack / "aim120.lua").write_text(
+        'declare_missile("AIM_120C", _("AIM-120C"), {\n  category = CAT_AIR_TO_AIR,\n  name = "AIM_120C",\n'
+        '  class_name = "wAmmunitionSelfHoming",\n  model = "aim-120c",\n})\n', encoding="utf-8")
+    db = tmp_path / "Scripts" / "Database"
+    db.mkdir(parents=True)
+    (db / "wsTypes.lua").write_text(
+        "-- Airplanes list.\nMiG_29 = 3;\n"
+        "-- Air-to-Air Missiles.  Ракеты воздух-воздух.\nAIM_9  = 22;        -- AIM-9   'Sidewinder'\n"
+        "AIM_120C = 106;\n"
+        "-- Bombs. Бомбы.\nMk_82       = 31;  -- Mk-82\nMBD_MK_82 = 14; -- MDB & 6 MK-84\n", encoding="utf-8")
+    got = {u["id"]: u for u in weapon_units(tmp_path, [], set())}
+    assert sorted(got) == ["AIM_120C", "AIM_9", "Mk_82"]
+    assert (got["AIM_120C"]["shape"], got["AIM_120C"]["class"], got["AIM_120C"]["domain"]) == ("aim-120c", "missile", "missile")
+    assert got["AIM_120C"]["aliases"] == ["AIM-120C"]
+    assert (got["Mk_82"]["class"], got["Mk_82"]["name"], got["Mk_82"]["aliases"]) == ("bomb", "Mk-82", ["Mk-82"])
+    assert got["AIM_9"]["aliases"] == ["AIM-9"] and got["AIM_9"]["shape"] == ""
+    assert all(u["core"] and u["kind"] == "vehicle" for u in got.values())
