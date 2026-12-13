@@ -110,7 +110,8 @@ def simplify(parts: dict, budget: int, domain: str = "") -> dict:
 
     weight = {"gun": 3.0, "turret": 1.5, "rotor": 2.0}
     ratio = budget / total
-    keep = {n: min(len(f), int(len(f) * min(1.0, ratio * weight[n]))) for n, (_, f) in parts.items() if n in weight}
+    keep = {n: min(len(f), int(len(f) * min(1.0, ratio * weight[base_part(n)]))) for n, (_, f) in parts.items()
+            if base_part(n) in weight}
     if domain in ("air", "heli") and "gear" in parts:
         keep["gear"] = min(len(parts["gear"][1]), int(budget * GEAR_SHARE))
     rest = sum(len(f) for n, (_, f) in parts.items() if n not in keep)
@@ -237,11 +238,14 @@ def split_part(v: np.ndarray, f: np.ndarray, cap: int = VERT_CAP) -> list[tuple[
 
 
 def split_parts(parts: dict, cap: int = VERT_CAP) -> dict:
-    """{part: (verts, faces)} with every part over `cap` vertices split: `hull`, `hull.2`, `hull.3` ..."""
+    """{part: (verts, faces)} with every part over `cap` vertices split: `hull`, `hull.2`, `hull.3` ...; a numbered
+    part counts on from its number (`rotor.20`, `rotor.21`: a second rotor's chunks, `ROTOR_STEP`)."""
     out = {}
     for name, (v, f) in parts.items():
+        base, _, num = name.partition(".")
+        first = int(num) if num.isdigit() else 1
         for k, chunk in enumerate(split_part(v, f, cap)):
-            out[name if k == 0 else f"{name}.{k + 1}"] = chunk
+            out[name if k == 0 else f"{base}.{first + k}"] = chunk
     return out
 
 
@@ -324,6 +328,26 @@ def levels_of(levels: list, domain: str) -> tuple[list[dict], list[bool]]:
 
 def base_part(name: str) -> str:
     return name.split(".")[0]
+
+
+#: A model's second and further rotors are `rotor.20`, `rotor.40`, ...: the numbers between are the chunks of the
+#: rotor before (`split_parts`), which spin with it.
+ROTOR_STEP = 20
+
+
+def rotor_of(name: str, pivots: dict) -> str | None:
+    """The rotor a `rotor` part or chunk belongs to (the key of its pivot): `rotor.23` is a chunk of `rotor.20`."""
+    _, _, num = name.partition(".")
+    n = int(num) if num.isdigit() else 1
+    best = None
+    for k in pivots:
+        if base_part(k) != "rotor" or k == "spin" or not isinstance(pivots[k], list):
+            continue
+        _, _, kn = k.partition(".")
+        m = int(kn) if kn.isdigit() else 1
+        if m <= n and (best is None or m > best[0]):
+            best = (m, k)
+    return best[1] if best else None
 
 
 def lods_of(parts: dict, domain: str) -> list[dict]:
@@ -456,8 +480,9 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
                 ex = {"joint": "yaw", "pivot": pivots["turret"]}
             elif part == "gun" and "gun" in pivots:
                 ex = {"joint": "pitch", "pivot": pivots["gun"], "parent": "turret" if "turret" in pivots else None}
-            elif part == "rotor" and "rotor" in pivots:
-                ex = {"joint": "spin", "pivot": pivots["rotor"]}
+            elif part == "rotor" and rotor_of(name, pivots):
+                r = rotor_of(name, pivots)
+                ex = {"joint": "spin", "pivot": pivots[r], **(pivots.get("spin") or {}).get(r, {})}
             elif part == "gear" and "gear" in pivots:
                 ex = {"retract": True, "pivot": pivots["gear"]}
             node(name, li, v, f, ex, lod=k)
@@ -573,7 +598,7 @@ class Pack:
         meta = {
             "kind": kind, "type": kind + (" helicopter" if kind.startswith("heli") else ""), "domain": domain,
             "key": key, "anchor": anchor or ("centre" if domain in ("air",) else "ground"),
-            "box": [round(float(x), 4) for x in (*lo, *hi)], "pivots": {p: v for p, v in pivots.items() if p != "gear"},
+            "box": [round(float(x), 4) for x in (*lo, *hi)], "pivots": {p: v for p, v in pivots.items() if p not in ("gear", "spin")},
             "length": round(float(hi[0] - lo[0]), 3), "width": round(float(hi[2] - lo[2]), 3),
             "height": round(float(hi[1] - lo[1]), 3),
             "parts": sorted({base_part(n) for n in lods[0]}), "tris": [tris(x) for x in lods], "dm": len(dm or []),

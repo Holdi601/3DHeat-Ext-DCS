@@ -5,8 +5,10 @@ DCS World's catalogue: every aircraft, helicopter, ground unit and ship, and eve
 Each unit: its type name (what recordings and missions name it by), display name, class (from its attributes:
 fighter, attack helicopter, tank, SAM radar, ship...), domain, the model it is drawn with (`Shape`), the weapons its
 pylons or launchers carry and a few numbers its table states. DCS units have no fixed side, so `nation` is left
-empty. The core database the game keeps packed (`Scripts/Database.edce`) is not read: units defined only there are
-missing.
+empty. The core database the game keeps packed (`Scripts/Database.edce`) is not read; the units defined only there
+(the E-3A, the Su-27, the Ural trucks, the Ticonderoga...) are taken from the countries' unit lists in the plain
+`Scripts/Database/db_countries.lua` (`core_units`): their type name, domain and a class from the name, their model
+by `CORE_SHAPES` or by its file name (`models.shape_by_name`), without numbers or weapons.
 """
 
 from __future__ import annotations
@@ -138,10 +140,91 @@ def build(dcs: Path, extra: list[Path]) -> list[dict]:
             "shape": _shape(table), "weapons": [cat.weapons[w]["name"] for w in u.get("weapons", []) if w in cat.weapons],
             "attributes": words[:12], "numbers": nums,
         })
+    # The core database's units, from the countries' lists (their tables are packed).
+    items += core_units(dcs, seen)
     for wid, w in cat.weapons.items():
         items.append({"id": wid, "kind": "weapon", "name": w.get("name", wid), "class": w.get("cls", ""), "nation": "",
                       "key": w.get("name", wid), "numbers": {"rangeMax": (w.get("range") or [None, None, None])[-1]}})
     return items
+
+
+#: `db_countries.lua`'s unit categories: (domain, class) of a core unit before its name says more.
+CORE_CATEGORIES = {"planes": ("air", "aircraft"), "helicopters": ("air", "heli-transport"), "ships": ("sea", "warship"),
+                   "cars": ("ground", "car")}
+_CORE_RX = re.compile(r'cnt_unit\(\s*units\.(\w+)\.\w+\s*,\s*"([^"]+)"')
+#: A core unit's class by its type name, first match wins (the packed database holds its attributes).
+CORE_CLASSES = (
+    (r"kuznecow|vinson|stennis|cvn|lha|tarawa", "sea", "carrier"), (r"kilo|\bsom\b|submarine", "sea", "submarine"),
+    (r"bus|car\b|cargo ship|dry-cargo|tanker|zwezdny|elnya|handy|seawise|barge", None, None),
+    (r"soldier|infantry|paratrooper|technician|jtac", "person", "infantry"),
+    (r"\bmi-24|\bmi-28|\bka-50|\bka-52|\bah-", "air", "heli-attack"),
+    (r"\be-3|\be-2|\ba-50|kj-2000", "air", "awacs"), (r"kc-|il-78|kc1", "air", "tanker"),
+    (r"\bb-52|\bb-1|tu-22|tu-95|tu-142|tu-160|h-6", "air", "bomber"),
+    (r"c-17|c-130|il-76|an-26|an-30|yak-40|\bc-", "air", "transport"),
+    (r"predator|reaper|\brq-|\bmq-|wing loong", "air", "uav"),
+    (r"\bsu-25|\ba-10|su-24|su-17|mig-27|tornado|\bav-?8|f-117", "air", "attack"),
+    (r"\bmig-|su-27|su-30|su-33|\bf-1[456]|\bf-[45]\b|\bf-[45][a-z]|mirage|j-11|f/a-18|jf-17", "air", "fighter"),
+    (r"patriot|hawk|\bkub\b|\bbuk\b|sa-\d|\btor\b|\bosa\b|strela|s-300|s-125|5p73|1l13|55g6|dog ear|roland|"
+     r"rapier|nasams|hq-7|\bigla|stinger|chaparral|avenger|linebacker|ewr", "ground", "sam"),
+    (r"zsu|\bzu-23|vulcan|shilka|gepard|tunguska|2s6", "ground", "spaa"),
+    (r"\bt-\d|leopard|merkava|challenger|abrams|\bm-1\b|chieftain|centurion|tiger|panther|sherman|\bm4", "ground", "mbt"),
+    (r"bmp|bmd|bradley|\bm-2\b|marder|warrior|lav-25", "ground", "ifv"),
+    (r"btr|m-113|\baav|mtlb|cobra|stryker|brdm|tpz|\bm1126|\bm1134", "ground", "apc"),
+    (r"grad|uragan|smerch|mlrs|\bsau\b|\b2s\d|m-109|akatsia|gvozdika|msta|2b11|mortar|howitzer|lefh", "ground", "artillery"),
+)
+#: Core units whose model file is not named for them (checked against the install's `Bazar/World/Shapes`).
+CORE_SHAPES = {
+    "E-3A": "e-3", "TICONDEROG": "ticonderoga", "PIOTR": "piotr_velikiy", "IMPROVED_KILO": "kilo_636",
+    "Mi-24V": "mi-24w", "Hummer": "hmmwv_m1025", "M1043 HMMWV Armament": "hmmwv_m1043",
+    "M1045 HMMWV TOW": "hmmwv_m1045", "M978 HEMTT Tanker": "hemtt", "HEMTT TFFT": "hemtt_fire", "M6 Linebacker": "m6",
+    "M-2 Bradley": "m-2", "Merkava_Mk4": "merkava_mk_iv", "ATMZ-5": "ural_atmz-5", "ATZ-10": "ural_atz-10",
+    "Ural ATsP-6": "ural_acp6", "Ural-375 ZU-23": "ural_zu-23", "Ural-375 ZU-23 Insurgent": "ural_zu-23_chech",
+    "Ural-4320 APA-5D": "ural-apa", "KAMAZ Truck": "kamaz-tent", "ZIL-131 KUNG": "zil_kung", "SKP-11": "zil_skp-11",
+    "Kub 1S91 str": "1s91", "Kub 2P25 ln": "2p25", "SA-11 Buk LN 9A310M1": "9a310m1", "SA-11 Buk SR 9S18M1": "9s18m1",
+    "SA-11 Buk CC 9S470M1": "9s470m1", "5p73 s-125 ln": "5p73_launch", "Patriot cp": "patriot-kp",
+    "Patriot ln": "patriot-pu", "Patriot str": "patriot-rls", "Patriot AMG": "patriot-ag", "Uragan_BM-27": "uragan_9k57",
+    "Cobra": "otokar_cobra", "Paratrooper AKS-74": "infantry_typed_aks-74", "Paratrooper RPG-16": "infantry_typed_rpg-16",
+    "Infantry AK": "soldier_ak", "RQ-1A Predator": "predator", "LAZ Bus": "laz-695", "LiAZ Bus": "liaz-677",
+    "Tor 9A331": "9a331", "Osa 9A33 ln": "9a33", "Strela-10M3": "9k35m3", "Grad-URAL": "bm-21-40",
+    "Dog Ear radar": "sborka", "Hawk ln": "hawk-pu", "Hawk sr": "hawk-rls", "Hawk tr": "hawk-r", "IKARUS Bus": "ikarus",
+    "VAZ Car": "vaz", "Tornado GR4": "tornado", "2B11 mortar": "2b11", "ZiL-131 APA-80": "zil_apa-80",
+    "p-19 s-125 sr": "zil_p19_radar",
+}
+
+
+def core_class(uid: str, domain: str, cls: str) -> tuple[str, str]:
+    """A core unit's domain and class by its type name (`CORE_CLASSES`), else its category's."""
+    low = uid.lower()
+    for rx, dom, c in CORE_CLASSES:
+        if re.search(rx, low):
+            if dom is None:
+                return domain, cls
+            # A soldier of the vehicle lists is a person.
+            if dom == domain or (dom == "person" and domain == "ground"):
+                return dom, c
+    return domain, cls
+
+
+def core_units(dcs: Path, have: set[str]) -> list[dict]:
+    """The units of the core database the countries' lists name (`db_countries.lua`, plain Lua) that `have` lacks:
+    type name, domain and class, the model by `CORE_SHAPES` (the rest is found by name, `models.shape_by_name`)."""
+    f = dcs / "Scripts" / "Database" / "db_countries.lua"
+    try:
+        text = f.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    out: list[dict] = []
+    seen = set(have)
+    for cat, uid in _CORE_RX.findall(text):
+        base = CORE_CATEGORIES.get(cat.lower())
+        if base is None or uid in seen:
+            continue
+        seen.add(uid)
+        dom, cls = core_class(uid, *base)
+        out.append({"id": uid, "kind": "vehicle", "name": uid, "short": "", "class": cls, "domain": dom, "nation": "",
+                    "key": KEYS.get(uid.lower(), TAG.sub("", PREFIX.sub("", uid)).strip()),
+                    "shape": CORE_SHAPES.get(uid, ""), "weapons": [], "attributes": [], "numbers": {}, "core": True})
+    return out
 
 
 def fill_shapes(dcs: Path, extra: list[Path], items: list[dict]) -> None:

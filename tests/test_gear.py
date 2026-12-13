@@ -37,3 +37,55 @@ def test_static_objects():
     assert not is_static(table("Carriage", [2, 17, 27]), [])  # a railway car is a unit
     assert not is_static(table("Air Defence", [2, 16, 26, "AA_flak"]), ["aa_flak"])
     assert not is_static(table("Unarmed", [2, 17, 25, "Trucks"]), ["trucks"])
+
+
+def test_core_units_from_the_countries_lists(tmp_path):
+    from heat3d_ext_dcs.gear import core_units
+
+    db = tmp_path / "Scripts" / "Database"
+    db.mkdir(parents=True)
+    (db / "db_countries.lua").write_text(
+        'cnt_unit( units.Planes.Plane, "E-3A");\n'
+        'cnt_unit( units.Planes.Plane, "MiG-29S");\n'
+        'cnt_unit( units.Helicopters.Helicopter, "Mi-24V");\n'
+        'cnt_unit( units.Cars.Car, "T-80UD");\n'
+        'cnt_unit( units.Cars.Car, "Soldier M4");\n'
+        'cnt_unit( units.Ships.Ship, "KUZNECOW");\n'
+        'cnt_unit( units.Cargos.Cargo, "ammo_cargo");\n'
+        'cnt_unit( units.Cars.Car, "T-80UD");\n'
+        'cnt_unit( units.Planes.Plane, "F-16C_50");\n', encoding="utf-8")
+    got = {u["id"]: u for u in core_units(tmp_path, {"F-16C_50"})}
+    # Once each, none the modules' tables already have, no cargo.
+    assert sorted(got) == ["E-3A", "KUZNECOW", "Mi-24V", "MiG-29S", "Soldier M4", "T-80UD"]
+    assert (got["E-3A"]["domain"], got["E-3A"]["class"], got["E-3A"]["shape"]) == ("air", "awacs", "e-3")
+    assert (got["MiG-29S"]["class"], got["MiG-29S"]["key"]) == ("fighter", "MiG-29S")
+    assert got["Mi-24V"]["class"] == "heli-attack"
+    assert (got["T-80UD"]["class"], got["T-80UD"]["key"]) == ("mbt", "T-80UD")
+    assert (got["Soldier M4"]["domain"], got["Soldier M4"]["class"]) == ("person", "infantry")
+    assert got["KUZNECOW"]["class"] == "carrier"
+    assert all(u["core"] and u["kind"] == "vehicle" for u in got.values())
+    assert core_units(tmp_path / "nowhere", set()) == []
+
+
+def test_a_core_unit_found_by_its_file_name(tmp_path):
+    from heat3d_ext_dcs.models import shape_by_name
+
+    shapes = tmp_path / "Bazar" / "World" / "Shapes"
+    shapes.mkdir(parents=True)
+    for f in ["F-15.EDM", "F-15C-COLLISION.EDM", "f-15_lod01.EDM", "mig-29.edm", "m-109.edm", "LEOPARD-1A3.edm",
+              "MI-8MT_lod0.EDM", "MI-8MT_rotor.EDM", "zsu-23-4.edm", "hawk.edm", "t-72.edm"]:
+        (shapes / f).write_bytes(b"EDM")
+    from heat3d_ext_dcs.models import shape_index
+
+    idx = shape_index([shapes])
+    name = lambda uid: [p.name for p, _ in shape_by_name(uid, idx)]
+    assert name("Leopard1A3") == ["LEOPARD-1A3.edm"]
+    assert name("Mi-8MT") == ["MI-8MT_lod0.EDM"]
+    assert name("F-15C") == ["F-15.EDM"]
+    assert name("MiG-29S") == ["mig-29.edm"]
+    assert name("ZSU-23-4 Shilka") == ["zsu-23-4.edm"]
+    # The number goes on: another vehicle. A name without a digit or a long rest in the same word: none.
+    assert name("M1097 Avenger") == []
+    assert name("Hawk ln") == []
+    assert name("T-72BXYZ") == []
+    assert name("") == []

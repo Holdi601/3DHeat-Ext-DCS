@@ -1,5 +1,6 @@
 """The EDM reader and the model pack on a small model written here: no game file is read."""
 
+import math
 import json
 import struct
 
@@ -445,3 +446,78 @@ def test_landing_gear_keeps_to_its_share():
     assert len(out["hull"][1]) > len(out["gear"][1]) * 4
     # A ground unit's running gear is simplified like the rest.
     assert len(simplify(parts, 3000, "ground")["gear"][1]) > 3000 * GEAR_SHARE * 1.3
+
+
+def test_stretch_rotation_is_no_rotation_of_its_own():
+    """quat2 turns the axes the scale works along (U K U^T): with a uniform scale it changes nothing. Applied as a
+    rotation it pointed the T-80B's barrel (scale 2.457, a skew quat2) sideways."""
+    s = math.sqrt(0.5)
+    n = edm.Node("model::ArgPositionNode", "barrel")
+    n.base = {"matrix": np.eye(4), "position": (1.0, 0.0, 0.0), "quat1": (0.0, 0.0, 0.0, 1.0),
+              "quat2": (0.0, s, 0.0, s), "scale": (2.0, 2.0, 2.0)}
+    m = models.local_matrix(n, {})
+    assert np.allclose(m[:3, :3], 2 * np.eye(3))
+    assert np.allclose(m[:3, 3], (1.0, 0.0, 0.0))
+    # A scale along turned axes stretches along them and stays symmetric: x and z swap under a quarter turn about y.
+    n.base["scale"] = (3.0, 1.0, 1.0)
+    m = models.local_matrix(n, {})
+    assert np.allclose(m[:3, :3], m[:3, :3].T)
+    assert np.allclose(np.diag(m[:3, :3]), (1.0, 1.0, 3.0))
+
+
+def _heli_edm() -> edm.Edm:
+    """A helicopter: a main rotor (argument 40, a full turn about y) whose blades show stopped only below 0 (a blur
+    disc from 0 up), a tail rotor (argument 41, about z), and a hull."""
+    def spinner(name, parent, at, arg, axis):
+        n = edm.Node("model::ArgRotationNode", name, parent=parent)
+        n.base = {"matrix": np.eye(4), "position": at, "quat1": (0.0, 0.0, 0.0, 1.0),
+                  "quat2": (0.0, 0.0, 0.0, 1.0), "scale": (1.0, 1.0, 1.0)}
+        half = tuple(float(x) for x in axis) + (0.0,)
+        n.rot = [(arg, [(0.0, (0.0, 0.0, 0.0, 1.0)), (0.5, half), (1.0, (0.0, 0.0, 0.0, -1.0))])]
+        return n
+
+    nodes = [edm.Node("model::Node", "root"),
+             spinner("main", 0, (0.0, 2.0, 0.0), 40, (0, 1, 0)),
+             edm.Node("model::ArgVisibilityNode", "blades", parent=1, vis=[(40, [(-1.0, 0.0)])]),
+             edm.Node("model::ArgVisibilityNode", "disc", parent=1, vis=[(40, [(0.0, 1.01)])]),
+             spinner("tail", 0, (-6.0, 1.0, 0.3), 41, (0, 0, 1))]
+    mat = edm.Material(name="m", material="def_material")
+
+    def mesh(name, parent, pts):
+        p = np.asarray(pts, np.float32)
+        return edm.Mesh("model::RenderNode", name, mat, p, np.array([0, 1, 2, 0, 2, 3], np.int64), [(parent, -1, 0)])
+
+    meshes = [mesh("hull", 0, [(-5, 0, -1), (2, 0, -1), (2, 1, 1), (-5, 1, 1)]),
+              mesh("blade", 2, [(-5, 0, -0.2), (5, 0, -0.2), (5, 0, 0.2), (-5, 0, 0.2)]),
+              mesh("blur disc", 3, [(-5, 0.1, -5), (5, 0.1, -5), (5, 0.1, 5), (-5, 0.1, 5)]),
+              mesh("tail blade", 4, [(-0.6, -0.1, 0), (0.6, -0.1, 0), (0.6, 0.1, 0), (-0.6, 0.1, 0)])]
+    return edm.Edm(10, [mat], nodes, {"RENDER_NODES": meshes})
+
+
+def test_a_helicopters_rotors_each_spin_on_their_own_axis():
+    """Every rotor a full-turn track of arguments 40, 41 or 37 turns is a part of its own with its pivot, axis and
+    size (the widest `rotor`, the next `rotor.20`); stopped blades a model shows only below 0 are drawn."""
+    got = models.assemble(_heli_edm(), "air", "heli")
+    assert set(got["parts"]) == {"hull", "rotor", "rotor.20"}
+    assert got["pivots"]["rotor"] == [0.0, 2.0, 0.0] and got["pivots"]["rotor.20"] == [-6.0, 1.0, 0.3]
+    spin = got["pivots"]["spin"]
+    assert spin["rotor"]["axis"] == [0.0, 1.0, 0.0] and spin["rotor"]["diameter"] == pytest.approx(10.0, abs=0.1)
+    assert spin["rotor.20"]["axis"] == [0.0, 0.0, 1.0] and spin["rotor.20"]["diameter"] == pytest.approx(1.2, abs=0.1)
+    v = got["parts"]["rotor"][0]
+    assert v[:, 2].max() < 0.5  # the blade, not the blur disc
+
+
+def test_rotor_chunks_and_extras_in_the_pack(tmp_path):
+    """A second rotor's extras carry its own pivot and axis; chunks of a numbered part count on from its number."""
+    from heat3d_ext_dcs import modelpack
+
+    pivots = {"rotor": [0, 2, 0], "rotor.20": [-6, 1, 0], "spin": {"rotor": {"axis": [0, 1, 0]}, "rotor.20": {"axis": [0, 0, 1]}}}
+    assert modelpack.rotor_of("rotor", pivots) == "rotor"
+    assert modelpack.rotor_of("rotor.3", pivots) == "rotor"
+    assert modelpack.rotor_of("rotor.21", pivots) == "rotor.20"
+    v = np.random.default_rng(1).random((30, 3))
+    f = np.c_[np.arange(30).reshape(-1, 3), np.zeros(10, np.int64)]
+    out = modelpack.split_parts({"rotor.20": (v, f), "hull": (v, f)}, cap=10)
+    k = sum(1 for n in out if n.startswith("hull"))
+    assert k > 1
+    assert set(out) == {"hull", *(f"hull.{i}" for i in range(2, k + 1)), *(f"rotor.{19 + i}" for i in range(1, k + 1))}

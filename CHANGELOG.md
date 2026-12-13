@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.0
+
+- `catalog` and `models` take in the units of the core database the game keeps packed (the E-3A, KC-135, Su-27,
+  F-15C, IL-76MD, the Ural trucks, the Ticonderoga, Kuznetsov, the SA-11 and Patriot sites...): their type names
+  and domains come from the countries' unit lists in the plain `Scripts/Database/db_countries.lua`, a class from the
+  type name, their model from a short table of files not named for their unit (`CORE_SHAPES`) or by file name
+  (`F-15C` -> `F-15.EDM`, `MiG-29S` -> `mig-29.edm`, `Mi-8MT` -> `MI-8MT_lod0.EDM`; never across a number:
+  `M1097` is no `M-109`). About 200 more units on a full install; they carry no numbers or weapons (those stay in
+  the packed database). Soldiers of the vehicle lists are people (`domain` `person`).
+- `models`: an animated node's scale works along the axes its second quaternion turns (U K U^T, a 3ds Max affine
+  decomposition) instead of that quaternion turning the node: the T-80B's barrel (scale 2.457) pointed sideways and
+  down, and parts under nodes with a stray second quaternion (road wheels and tracks) sat turned. About half the
+  units' files have such nodes; most change little.
+- `models`: every rotor of a helicopter is a part of its own with its pivot, spin axis and diameter (glTF extras
+  `axis`, `diameter`; the widest `rotor`, the others `rotor.20`, `rotor.40`, ...), so tail rotors, coaxial and tandem
+  rotors spin on their own axes in 3DHeat (before: one `rotor` with no axis, drawn still). Rotors are the nodes
+  arguments 40, 41 or 37 turn through a full turn (the Gazelle's fenestron and one Gazelle model's main rotor use
+  37). Blades a model shows only when stopped (argument 40 below 0; the AH-64's and AH-1's blur disc from 0 up) are
+  drawn: those helicopters had no main rotor blades.
+- Levels are unchanged (output version stays 0.10.0); run `catalog` and `models` again to add the core units
+  (`models --force` to rewrite the units already in the pack with the two fixes above).
+
 ## 0.10.0
 
 - `level` colours the natural ground with the land's own colour on every theatre: besides the land tiles

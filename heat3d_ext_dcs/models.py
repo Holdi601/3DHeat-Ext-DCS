@@ -12,8 +12,10 @@ game's own levels of detail.
   gear up and canopy closed for aircraft), and a visibility switch shows what it shows at 0 (no muzzle flash, no
   damaged pieces, no rotor blur disc).
 - Parts, by the arguments that move them: ground units' turret (argument 0, yaw) and gun (argument 1, pitch), and
-  their wheels and tracks (arguments 12-14, or so named); a helicopter's main rotor (argument 40), blades bound to
-  its bones included. The rest is the hull.
+  their wheels and tracks (arguments 12-14, or so named); a helicopter's rotors (each node arguments 40, 41 or 37
+  turn through a full turn, blades bound to its bones included: the widest `rotor`, the others `rotor.20`,
+  `rotor.40`, each with its pivot, spin axis and diameter; stopped blades shown where a model hides them at 0 behind
+  a blur disc). The rest is the hull.
 - An aircraft's or helicopter's retractable landing gear (arguments 0, 3 and 5) as a part of its own, posed down
   (struts, wheels, opened doors) with a pivot at the top of its box. Pieces that move with the gear legs' own
   joints (shock struts, wheels) leave the hull; the rest (closed doors, folded upper struts) stays in it at rest.
@@ -41,7 +43,10 @@ from .modelpack import Pack, norm_key, tris
 #: Parts by the arguments that turn them, per domain.
 TURRET_ARGS = {"ground": (0,), "sea": ()}
 GUN_ARGS = {"ground": (1,), "sea": ()}
-ROTOR_ARGS = {"heli": (40,)}
+#: A helicopter's rotors: argument 40 (most main and many tail rotors), 41 (some tail rotors), 37 (the Gazelle's
+#: fenestron, and the main rotor of one of its models); a node they turn through a full turn (`ROTOR_TURN`) is one.
+ROTOR_ARGS = {"heli": (40, 41, 37)}
+ROTOR_TURN = 300.0
 WHEEL_ARGS = {"ground": (12, 13, 14)}
 #: An aircraft's or helicopter's landing gear: nose, right main, left main; 1 is down.
 LANDING_GEAR_ARGS = (0, 3, 5)
@@ -117,7 +122,11 @@ def local_matrix(n: edm.Node, args: dict) -> np.ndarray:
             v = _key(keys, args.get(arg, 0.0), False)
             if v is not None:
                 sc = v[:3]
-        return b["matrix"] @ _translate(pos) @ _quat_matrix(b["quat1"]) @ rot @ _quat_matrix(b["quat2"]) @ _scale(sc)
+        # The base is the parts of an affine decomposition (3ds Max's): translation, rotation (quat1), and a scale
+        # along axes turned by quat2 (U K U^T), which is no rotation of its own: a uniformly scaled T-80B barrel with
+        # a quat2 pointed sideways when quat2 was applied as one.
+        u = _quat_matrix(b["quat2"])
+        return b["matrix"] @ _translate(pos) @ _quat_matrix(b["quat1"]) @ rot @ u @ _scale(sc) @ u.T
     if n.matrix is not None:
         return n.matrix
     return np.eye(4)
@@ -200,6 +209,55 @@ def _moving_ancestor(e: edm.Edm, i: int, args: tuple) -> int:
     return -1
 
 
+def _turn(keys: list) -> float:
+    """How far (degrees) a rotation track turns from its first key to its last."""
+    total = 0.0
+    keys = sorted(keys, key=lambda k: k[0])
+    for (_f0, q0), (_f1, q1) in zip(keys, keys[1:]):
+        a, b = np.asarray(q0, np.float64), np.asarray(q1, np.float64)
+        d = abs(float(np.dot(a / (np.linalg.norm(a) or 1.0), b / (np.linalg.norm(b) or 1.0))))
+        total += 2 * math.degrees(math.acos(min(1.0, d)))
+    return total
+
+
+def _spinner(e: edm.Edm, i: int, args: tuple) -> int:
+    """The nearest node at or above `i` that one of `args` turns through a full turn (a rotor), or -1."""
+    seen = 0
+    while 0 <= i < len(e.nodes) and seen < 512:
+        n = e.nodes[i]
+        if any(a in args and _turn(k) >= ROTOR_TURN for a, k in n.rot):
+            return i
+        i, seen = n.parent, seen + 1
+    return -1
+
+
+def spin_axis(e: edm.Edm, i: int, world: list, args: tuple) -> np.ndarray:
+    """The axis (figure frame, unit, pointing up or else forward or right) node `i`'s rotor track turns it about."""
+    n = e.nodes[i]
+    axis = np.array([0.0, 1.0, 0.0])
+    best = 0.0
+    for a, keys in n.rot:
+        if a not in args:
+            continue
+        for _f, q in keys:
+            q = np.asarray(q, np.float64)
+            q = q / (np.linalg.norm(q) or 1.0)
+            s = float(np.linalg.norm(q[:3]))
+            if s > best:  # the key turned furthest gives the clearest axis
+                best, axis = s, q[:3] / s
+    if n.base is not None:
+        b = n.base
+        frame = (world[n.parent] if 0 <= n.parent < len(world) else np.eye(4)) @ b["matrix"] @ _quat_matrix(b["quat1"])
+    else:
+        frame = world[i]
+    v = frame[:3, :3] @ axis
+    v = v / (np.linalg.norm(v) or 1.0)
+    for k in (1, 0, 2):
+        if abs(v[k]) > 1e-6:
+            return -v if v[k] < 0 else v
+    return v
+
+
 def _gear_named(*names: str) -> bool:
     """A mesh, its node or that node's parent named as running gear ("track_L", "wheel_3"), not "above_tracks"."""
     return any(GEAR_NAME.search(n or "") and not NOT_GEAR.search(n or "") for n in names)
@@ -256,6 +314,56 @@ def landing_gear(e: edm.Edm, dist: float = 0.0) -> dict | None:
     return {"root": root, "leg": leg, "world": world_matrices(e, down), "vis": visible_nodes(e, down, dist)}
 
 
+def _rotors(e: edm.Edm, parts: dict, world: list, args: tuple, pivot_nodes: dict) -> dict:
+    """Gathers the pieces `assemble` put under `rotor@<node>` into rotors: nodes on one axis line (a rotor head and
+    the swashplate turning with it) are one rotor; the widest is `rotor` (the main rotor; of a coaxial or tandem pair
+    the wider or first), the others `rotor.20`, `rotor.40` (`ROTOR_STEP`), each with its pivot node in `pivot_nodes`.
+    Returns {part: {"axis", "diameter"}}."""
+    from .modelpack import ROTOR_STEP
+
+    keys = [k for k in parts if k.startswith("rotor@") and parts[k]]
+    groups: list[dict] = []
+    for k in sorted(keys, key=lambda k: int(k[6:])):
+        i = int(k[6:])
+        at = world[i][:3, 3]
+        ax = spin_axis(e, i, world, args)
+        for g in groups:
+            off = at - g["at"]
+            if abs(float(np.dot(ax, g["axis"]))) > 0.98 and float(np.linalg.norm(off - np.dot(off, g["axis"]) * g["axis"])) < 0.3:
+                g["items"] += parts[k]
+                break
+        else:
+            groups.append({"node": i, "at": at, "axis": ax, "items": list(parts[k])})
+    for k in keys:
+        del parts[k]
+    for k in [k for k in parts if k.startswith("rotor@")]:
+        del parts[k]
+    for g in groups:
+        v = np.concatenate([np.asarray(x[0])[:, :3] for x in g["items"]])
+        off = v - g["at"]
+        radial = off - np.outer(off @ g["axis"], g["axis"])
+        g["diameter"] = 2 * float(np.sqrt((radial ** 2).sum(1)).max()) if len(v) else 0.0
+    groups.sort(key=lambda g: -g["diameter"])
+    spins = {}
+    for n, g in enumerate(groups):
+        name = "rotor" if n == 0 else f"rotor.{n * ROTOR_STEP}"
+        parts[name] = g["items"]
+        pivot_nodes[name] = g["node"]
+        spins[name] = {"axis": [round(float(x), 4) for x in g["axis"]], "diameter": round(g["diameter"], 3)}
+    return spins
+
+
+def _rotors_stopped(e: edm.Edm, args: tuple) -> dict:
+    """Rotor arguments whose blades some models show only below 0 (the rotor stopped; from 0 up a blur disc turns
+    instead, AH-64 and AH-1): {argument: just under 0} for those, so their switches show the blades."""
+    out = {}
+    for n in e.nodes:
+        for a, ranges in n.vis:
+            if a in args and any(s <= -1e-3 < t for s, t in ranges) and not any(s <= 0.0 < t for s, t in ranges):
+                out[a] = -1e-3
+    return out
+
+
 def lod_steps(e: edm.Edm) -> list[float]:
     """The distances (m) where a level-of-detail node inside the model changes child, nearest first."""
     out = set()
@@ -271,7 +379,8 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
     the `gear` part, posed down, with its pivot in `pivots["gear"]`."""
     args: dict = {}
     world = world_matrices(e, args)
-    vis = visible_nodes(e, args, dist)
+    heli = domain == "air" and cls.startswith("heli")
+    vis = visible_nodes(e, {**args, **(_rotors_stopped(e, ROTOR_ARGS["heli"]) if heli else {})}, dist)
     lg = landing_gear(e, dist) if domain == "air" else None
     # Per gear node: its pieces down, its pieces at rest ((verts, faces, leaves the hull)), and the lowest point of
     # its pieces down and at rest (only pieces shown at rest count there).
@@ -286,10 +395,9 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
 
     def part_of(node: int, name: str) -> str:
         if rotor_args:
-            r = _moving_ancestor(e, node, rotor_args)
+            r = _spinner(e, node, rotor_args)
             if r >= 0:
-                pivot_nodes.setdefault("rotor", r)
-                return "rotor"
+                return f"rotor@{r}"
         if gun_args:
             g = _moving_ancestor(e, node, gun_args)
             if g >= 0 and _moving_ancestor(e, g, turret_args) >= 0:
@@ -411,13 +519,14 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
                 part = part_of(int(m.bones[0]), m.name)  # a skinned mesh moves with its bones' part (rotor blades)
             else:
                 part = "hull"
-            parts[part].append((placed[used], fc))
+            parts.setdefault(part, []).append((placed[used], fc))
     for gn in gear_nodes.values():
         # A gear node whose pieces come down (or only show with the gear down) is landing gear; the others (things
         # some models also key to these arguments) stay in the hull at rest.
         is_gear = bool(gn["down"]) and gn["low"][0] <= gn["low"][1] - GEAR_DROP
         parts["gear"] += gn["down"] if is_gear else []
         parts["hull"] += [(v, f) for v, f, leg in gn["rest"] if not (is_gear and leg)]
+    spins = _rotors(e, parts, world, rotor_args, pivot_nodes) if rotor_args else {}
     out = {}
     for p, items in parts.items():
         if items:
@@ -429,6 +538,8 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
     for p, i in pivot_nodes.items():
         if p in out:
             pivots[p] = [round(float(x), 4) for x in world[i][:3, 3]]
+    if spins:
+        pivots["spin"] = {p: x for p, x in spins.items() if p in out}
     if "gear" in out and lg is not None:
         pivots["gear"] = [round(float((lo[0] + hi[0]) / 2), 4), round(float(hi[1]), 4), round(float((lo[2] + hi[2]) / 2), 4)]
     dm = []
@@ -496,6 +607,61 @@ def chain(shape: str, index: dict[str, Path]) -> list[tuple[Path, float | None]]
     if not out and index.get(s) is not None:
         out.append((index[s], None))
     return out
+
+
+#: Files beside a model that are no unit's model: collision and debris shapes, coarser levels, parts, wrecks.
+_NOT_A_MODEL = re.compile(r"collision|oblomok|destr|wreck|crush|_lod0?[1-9]$|-lod[1-9]$|_l0[1-9]$|-tail$|_tail$|fonar|"
+                          r"_p_?\d+$|-wing-|_wing_|_rotor$|-rotor$|_d$|\.ship_wake")
+_SUFFIX = re.compile(r"(_lod0+|-lod0+|_l0+)$")
+
+
+def _alnum(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def shape_by_name(uid: str, index: dict[str, Path]) -> list[tuple[Path, float | None]]:
+    """The model files of a unit no table names a model for (a core unit, `gear.core_units`), by its type name: the
+    model whose file name is the type name without its punctuation (`Leopard1A3` -> `leopard-1a3`, `Mi-8MT` ->
+    `MI-8MT_lod0`), else the longest file name that starts the type name at a word's end, where it has a digit
+    (`F-15C` -> `f-15`, `MiG-29S` -> `mig-29`, `ZSU-23-4 Shilka` -> `zsu-23-4`; never `M1097` -> `m-109`). []: none."""
+    want = _alnum(uid)
+    if not want:
+        return []
+    stems: dict[str, str] = {}
+    for k in index:
+        name = k[:-5] if k.endswith(".lods") else k
+        if _NOT_A_MODEL.search(name):
+            continue
+        a = _alnum(_SUFFIX.sub("", name))
+        # A `.lods` before a lone `.edm` of the same name.
+        if a and (a not in stems or k.endswith(".lods")):
+            stems[a] = name
+    if want in stems:
+        return chain(stems[want], index)
+    low = uid.lower()
+    best = ""
+    for a in stems:
+        if len(a) < 3 or len(a) <= len(best) or not want.startswith(a) or not re.search(r"\d", a):
+            continue
+        tail = want[len(a):]
+        # The type name's next character continues the number: another vehicle (M1097 is no M109).
+        if a[-1].isdigit() and tail[:1].isdigit():
+            continue
+        if len(tail) > 3:
+            # A longer rest only after a word's end ("ZSU-23-4 Shilka").
+            seen = 0
+            for i, ch in enumerate(low):
+                if ch.isalnum():
+                    seen += 1
+                    if seen == len(a):
+                        nxt = low[i + 1:i + 2]
+                        break
+            else:
+                nxt = ""
+            if nxt.isalnum():
+                continue
+        best = a
+    return chain(stems[best], index) if best else []
 
 
 def resolve(shape: str, index: dict[str, Path]) -> Path | None:
@@ -692,6 +858,8 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
             files = chain(lua_shapes[it["id"]], index)
         if not files:
             files = chain(it["id"], index)
+        if not files and it.get("core"):
+            files = shape_by_name(it["id"], index)
         if not files:
             stats["nomodel"] += 1
             continue

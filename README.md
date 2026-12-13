@@ -156,8 +156,11 @@ writes a model pack the viewer draws in place of its figures:
   units, gear up and canopy closed for aircraft), with what a visibility switch
   hides at rest left out (muzzle flash, damaged pieces, rotor blur);
 - the parts the viewer moves: a ground unit's turret (argument 0) and gun
-  (argument 1) with their pivots, its wheels and tracks, a helicopter's main
-  rotor (argument 40);
+  (argument 1) with their pivots, its wheels and tracks, a helicopter's rotors
+  (the nodes arguments 40, 41 or 37 turn through a full turn): the widest
+  `rotor`, the others `rotor.20`, `rotor.40`, each with node extras
+  `{joint: "spin", pivot, axis, diameter}`; blades a model shows only stopped
+  (behind a blur disc from 0 up) are drawn;
 - an aircraft's or helicopter's retractable landing gear (arguments 0, 3 and
   5) as a part of its own, `gear`, posed down with its doors open, with node
   extras `{retract: true, pivot}` (the top centre of the gear's box) and
