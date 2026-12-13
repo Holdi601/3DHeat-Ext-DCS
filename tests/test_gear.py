@@ -116,3 +116,18 @@ def test_weapons_as_pack_units_by_their_recorded_names(tmp_path):
     assert (got["Mk_82"]["class"], got["Mk_82"]["name"], got["Mk_82"]["aliases"]) == ("bomb", "Mk-82", ["Mk-82"])
     assert got["AIM_9"]["aliases"] == ["AIM-9"] and got["AIM_9"]["shape"] == ""
     assert all(u["core"] and u["kind"] == "vehicle" for u in got.values())
+
+
+def test_the_ejected_pilot_as_a_pack_unit(tmp_path):
+    """The ejected pilot under his canopy: a person (parachutist) unit of the install's model, the F-16C's recorded
+    name as an alias; none where the install lacks the model or the list has him already."""
+    from heat3d_ext_dcs.gear import pilot_units
+
+    assert pilot_units(tmp_path, set()) == []
+    shapes = tmp_path / "Bazar" / "World" / "Shapes"
+    shapes.mkdir(parents=True)
+    (shapes / "pilot_parashut.edm").write_bytes(b"EDM")
+    (u,) = pilot_units(tmp_path, set())
+    assert (u["id"], u["shape"], u["domain"], u["class"], u["aliases"]) == (
+        "pilot_parashut", "pilot_parashut", "person", "parachutist", ["PILOT_F16"])
+    assert pilot_units(tmp_path, {"pilot_parashut"}) == []

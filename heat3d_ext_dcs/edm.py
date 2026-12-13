@@ -231,7 +231,9 @@ class Node:
     base: dict | None = None
     pos: list = field(default_factory=list)  # [(arg, [(frame, (x, y, z))])]
     rot: list = field(default_factory=list)  # [(arg, [(frame, (x, y, z, w))])]
-    scale: list = field(default_factory=list)
+    scale: list = field(default_factory=list)  # [(arg, [(frame, (sx, sy, sz))])]
+    #: Per scale track the axes the scale works along, keyed like it: [(arg, [(frame, (x, y, z, w))])].
+    scale_axes: list = field(default_factory=list)
     #: ArgVisibilityNode: [(arg, [(start, end)])]
     vis: list = field(default_factory=list)
     #: LodNode: [(near, far)] metres, one per child in order.
@@ -257,13 +259,18 @@ def _anim_base(r: Reader, n: Node) -> None:
 def _anim_keys(r: Reader, n: Node) -> None:
     n.pos = [(r.u32(), [(r.f64(), r.vec(3)) for _ in range(r.u32())]) for _ in range(r.u32())]
     n.rot = [(r.u32(), [(r.f64(), r.vec(4)) for _ in range(r.u32())]) for _ in range(r.u32())]
-    sc = []
+    # A scale track is two key lists: the axes the scale works along (quaternions, as the base's quat2), then the
+    # scale itself (frame, sx, sy, sz). The quaternions were once taken for the scale: every scale-animated node was
+    # squashed to nothing at rest (the ejected pilot's canopy).
+    sc, axes = [], []
     for _ in range(r.u32()):
         arg = r.u32()
-        keys = [(r.f64(), r.vec(4)) for _ in range(r.u32())]
-        r.arr("<f8", 4 * r.u32())  # a second key list the scale keys carry (unused)
-        sc.append((arg, keys))
+        turns = [(r.f64(), r.vec(4)) for _ in range(r.u32())]
+        k = np.asarray(r.arr("<f8", 4 * r.u32()), np.float64).reshape(-1, 4)
+        sc.append((arg, [(float(f), (float(x), float(y), float(z))) for f, x, y, z in k]))
+        axes.append((arg, turns))
     n.scale = sc
+    n.scale_axes = axes
 
 
 def read_node(r: Reader, t: str) -> Node:

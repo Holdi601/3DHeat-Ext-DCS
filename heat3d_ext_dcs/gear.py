@@ -300,6 +300,22 @@ def weapon_units(dcs: Path, extra: list[Path], have: set[str]) -> list[dict]:
              "core": True, "aliases": w["aliases"]} for w in out.values()]
 
 
+#: The ejected pilot under his canopy (`Bazar/World/Shapes/pilot_parashut`): recordings name him `Pilot` (3DHeat asks
+#: a DCS recording's `Pilot` of this id) or, from the F-16C, `PILOT_F16`.
+EJECTED_PILOT = "pilot_parashut"
+
+
+def pilot_units(dcs: Path, have: set[str]) -> list[dict]:
+    """The ejected pilot as a pack unit (domain `person`, class `parachutist`), where the install has his model."""
+    if EJECTED_PILOT in have or not (dcs / "Bazar" / "World" / "Shapes" / f"{EJECTED_PILOT}.edm").is_file():
+        return []
+    return [{"id": EJECTED_PILOT, "kind": "vehicle", "name": "Ejected pilot", "short": "", "class": "parachutist",
+             "domain": "person", "nation": "", "key": "Ejected pilot", "shape": EJECTED_PILOT, "weapons": [],
+             "attributes": [], "numbers": {}, "core": True, "aliases": ["PILOT_F16"],
+             # Argument 0 plays his descent: the canopy opens by 0.13, is whole to 0.48, folds on landing.
+             "pose": {0: 0.3}}]
+
+
 def fill_shapes(dcs: Path, extra: list[Path], items: list[dict]) -> None:
     """The model of units whose Lua sets `<T>.visual.shape` field by field, which the table reading misses."""
     from .models import roots_of, shapes_from_lua
@@ -380,6 +396,7 @@ def cmd_models(args) -> int:
     fill_shapes(dcs, extra, items)
     if not args.no_weapons:
         items += weapon_units(dcs, extra, {it["id"] for it in items})
+    items += pilot_units(dcs, {it["id"] for it in items})
     only = {u.strip() for u in args.units.split(",")} if args.units else None
     what = {w.strip().lower() for w in args.only.split(",") if w.strip()} if args.only else None
     stats = models.build(dcs, extra, out, items, game_build(dcs), source(), only=only,

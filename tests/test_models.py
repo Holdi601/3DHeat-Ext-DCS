@@ -465,6 +465,23 @@ def test_stretch_rotation_is_no_rotation_of_its_own():
     assert np.allclose(np.diag(m[:3, :3]), (1.0, 1.0, 3.0))
 
 
+def test_a_scale_track_scales_by_its_scale_keys_not_its_axes():
+    """A scale track is the axes' quaternions, then (frame, sx, sy, sz): the quaternions taken for the scale squashed
+    every scale-animated node to nothing at rest (DCS's ejected pilot had no canopy)."""
+    body = struct.pack("<3I", 0, 0, 1) + struct.pack("<2I", 0, 2)
+    body += struct.pack("<5d", 0.0, 0.0, 0.0, 0.0, -1.0) + struct.pack("<5d", 1.0, 0.0, 0.0, 0.0, -1.0)
+    body += struct.pack("<I", 2) + struct.pack("<4d", 0.0, 0.001, 0.001, 0.001) + struct.pack("<4d", 1.0, 2.0, 3.0, 4.0)
+    r = edm.Reader(body)
+    n = edm.Node("model::ArgScaleNode", "canopy")
+    edm._anim_keys(r, n)
+    assert r.o == len(body)
+    n.base = {"matrix": np.eye(4), "position": (0.0, 0.0, 0.0), "quat1": (0.0, 0.0, 0.0, 1.0),
+              "quat2": (0.0, 0.0, 0.0, 1.0), "scale": (1.0, 1.0, 1.0)}
+    assert np.allclose(np.diag(models.local_matrix(n, {})[:3, :3]), (0.001, 0.001, 0.001))
+    assert np.allclose(np.diag(models.local_matrix(n, {0: 1.0})[:3, :3]), (2.0, 3.0, 4.0))
+    assert np.allclose(np.diag(models.local_matrix(n, {0: 0.5})[:3, :3]), (1.0005, 1.5005, 2.0005))
+
+
 def _heli_edm() -> edm.Edm:
     """A helicopter: a main rotor (argument 40, a full turn about y) whose blades show stopped only below 0 (a blur
     disc from 0 up), a tail rotor (argument 41, about z), and a hull."""

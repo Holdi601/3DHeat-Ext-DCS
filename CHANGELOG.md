@@ -2,6 +2,12 @@
 
 ## 0.11.0
 
+- `models`: a scale track's keys are read as what they are: the axes the scale works along (quaternions), then the
+  scale itself. The quaternions were taken for the scale, so every scale-animated node was squashed to nothing at
+  rest (118 of 900 units of a full pack have such nodes; they change when rewritten, `models --force`).
+- `models`: the ejected pilot under his canopy (`Bazar/World/Shapes/pilot_parashut`) as a pack unit
+  `pilot_parashut` (person, parachutist; `PILOT_F16` its alias), drawn at argument 0 = 0.3, his canopy open; 3DHeat
+  draws a DCS recording's `Pilot` with it. A unit may name the arguments it is drawn at (`pose`).
 - `catalog` and `models` take in the units of the core database the game keeps packed (the E-3A, KC-135, Su-27,
   F-15C, IL-76MD, the Ural trucks, the Ticonderoga, Kuznetsov, the SA-11 and Patriot sites...): their type names
   and domains come from the countries' unit lists in the plain `Scripts/Database/db_countries.lua`, a class from the

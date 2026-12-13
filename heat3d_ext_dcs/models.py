@@ -122,10 +122,15 @@ def local_matrix(n: edm.Node, args: dict) -> np.ndarray:
             v = _key(keys, args.get(arg, 0.0), False)
             if v is not None:
                 sc = v[:3]
+        q2 = b["quat2"]
+        for arg, keys in n.scale_axes:
+            v = _key(keys, args.get(arg, 0.0), True)
+            if v is not None:
+                q2 = v
         # The base is the parts of an affine decomposition (3ds Max's): translation, rotation (quat1), and a scale
         # along axes turned by quat2 (U K U^T), which is no rotation of its own: a uniformly scaled T-80B barrel with
         # a quat2 pointed sideways when quat2 was applied as one.
-        u = _quat_matrix(b["quat2"])
+        u = _quat_matrix(q2)
         return b["matrix"] @ _translate(pos) @ _quat_matrix(b["quat1"]) @ rot @ u @ _scale(sc) @ u.T
     if n.matrix is not None:
         return n.matrix
@@ -373,11 +378,11 @@ def lod_steps(e: edm.Edm) -> list[float]:
     return sorted(out)
 
 
-def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0) -> dict:
+def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0, pose: dict | None = None) -> dict:
     """The model at rest as {part: (verts, faces)} plus `pivots` and `dm`, in the figure frame, as the game draws it
     from `dist` metres (which child of each level-of-detail node shows). An aircraft's retractable landing gear is
     the `gear` part, posed down, with its pivot in `pivots["gear"]`."""
-    args: dict = {}
+    args: dict = dict(pose or {})  # `pose`: arguments a unit is drawn at other than 0 (the ejected pilot's canopy open)
     world = world_matrices(e, args)
     heli = domain == "air" and cls.startswith("heli")
     vis = visible_nodes(e, {**args, **(_rotors_stopped(e, ROTOR_ARGS["heli"]) if heli else {})}, dist)
@@ -724,8 +729,8 @@ class GameLevels:
     """The levels of detail the game draws a unit's model at: one per model file of its chain and per range of the
     level-of-detail nodes inside it, each read and assembled once, when first asked for, as (label, Edm, assembled)."""
 
-    def __init__(self, files: list[tuple[Path, float | None]], domain: str, cls: str):
-        self.files, self.domain, self.cls = files, domain, cls
+    def __init__(self, files: list[tuple[Path, float | None]], domain: str, cls: str, pose: dict | None = None):
+        self.files, self.domain, self.cls, self.pose = files, domain, cls, pose
         self.starts = []
         start = 0.0
         for _path, far in files:
@@ -748,7 +753,7 @@ class GameLevels:
         if key not in self._got:
             e = self._edm[path]
             label = path.name + (f"@{d:g}m" if lod_steps(e) else "")
-            self._got[key] = (label, e, assemble(e, self.domain, self.cls, d))
+            self._got[key] = (label, e, assemble(e, self.domain, self.cls, d, self.pose))
         return self._got[key]
 
     def forward(self):
@@ -886,7 +891,7 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
             # Readable levels only: a coarser file this reader cannot open ends the chain (the levels before stay).
             readable = [f for f in files if f[0] == path or _is_edm(f[0])]
             domain = "heli" if dom == "air" and (first.get("class") or "").startswith("heli") else dom
-            gl = GameLevels(readable, dom, first.get("class") or "")
+            gl = GameLevels(readable, dom, first.get("class") or "", first.get("pose"))
             picked = plan_levels(gl.forward(), gl.backward(), lambda lv: tris(lv[2]["parts"]),
                                  COARSE.get(domain, COARSE["ground"]))
             if not picked:
