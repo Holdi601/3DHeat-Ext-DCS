@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.1
+
+- `models`: scale keys scale a node on top of its base scale (as position keys move it from its base position), along
+  their own axes. 0.11.0 took them for the scale itself: parts with a small base scale and keys of 1 at rest were
+  blown up (the Otokar Cobra 253 m long, the Snakeye bombs 77 m, the MQ-9's height 33 m).
+- `models`: a skinned mesh whose bones the game hides at rest (a visibility switch above them off at its argument's
+  rest value) is left out, as other meshes under such switches are: the F-100D's deployed drag chute and wheel
+  chocks (it was drawn 26 m long).
+
 ## 0.11.0
 
 - `models`: a scale track's keys are read as what they are: the axes the scale works along (quaternions), then the

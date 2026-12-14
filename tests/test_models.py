@@ -482,6 +482,72 @@ def test_a_scale_track_scales_by_its_scale_keys_not_its_axes():
     assert np.allclose(np.diag(models.local_matrix(n, {0: 0.5})[:3, :3]), (1.0005, 1.5005, 2.0005))
 
 
+def _scaled_edm() -> edm.Edm:
+    """A hull 5 m long and a part 100 units long under a node with a base scale of 0.015 and a scale track keyed 1 at
+    rest (argument 21: 1 -> 0.888 in y), as the Otokar Cobra's suspension parts and a Snakeye's fins are keyed."""
+    body = struct.pack("<3I", 0, 0, 1) + struct.pack("<2I", 21, 1) + struct.pack("<5d", 0.0, 0.0, 0.0, 0.0, 1.0)
+    body += struct.pack("<I", 2) + struct.pack("<4d", 0.0, 1.0, 1.0, 1.0) + struct.pack("<4d", 1.0, 1.0, 0.888, 1.0)
+    part = edm.Node("model::ArgScaleNode", "spring", parent=0)
+    edm._anim_keys(edm.Reader(body), part)
+    part.base = {"matrix": np.eye(4), "position": (0.0, 0.5, 0.0), "quat1": (0.0, 0.0, 0.0, 1.0),
+                 "quat2": (0.0, 0.0, 0.0, 1.0), "scale": (0.015, 0.015, 0.015)}
+    nodes = [edm.Node("model::Node", "root"), part]
+    mat = edm.Material(name="m", material="def_material")
+
+    def mesh(name, parent, pts):
+        p = np.asarray(pts, np.float32)
+        return edm.Mesh("model::RenderNode", name, mat, p, np.array([0, 1, 2, 0, 2, 3], np.int64), [(parent, -1, 0)])
+
+    meshes = [mesh("hull", 0, [(-2.5, 0, -1), (2.5, 0, -1), (2.5, 1, 1), (-2.5, 1, 1)]),
+              mesh("spring", 1, [(-50, 0, -10), (50, 0, -10), (50, 20, 10), (-50, 20, 10)])]
+    return edm.Edm(10, [mat], nodes, {"RENDER_NODES": meshes})
+
+
+def test_scale_keys_scale_on_top_of_the_base_scale():
+    """Scale keys work on top of the node's base scale (as position keys from its base position): taken for the scale
+    itself they blew a part with a base scale of 0.015 and keys of 1 up 66 times (0.11.0: a 253 m Otokar Cobra, a 77 m
+    Snakeye bomb)."""
+    e = _scaled_edm()
+    n = e.nodes[1]
+    assert np.allclose(np.diag(models.local_matrix(n, {})[:3, :3]), (0.015, 0.015, 0.015))
+    assert np.allclose(np.diag(models.local_matrix(n, {21: 1.0})[:3, :3]), (0.015, 0.015 * 0.888, 0.015))
+    got = models.assemble(e, "ground", "apc")
+    v = np.concatenate([p[0] for p in got["parts"].values()])
+    assert v[:, 0].max() - v[:, 0].min() == pytest.approx(5.0, abs=0.01)  # the hull; the part is 1.5 m long
+
+
+def _skinned_edm() -> edm.Edm:
+    """A hull, and two skinned meshes: a drag chute 10 m behind the tail whose bones hang under a visibility switch
+    that shows only from 0.1 of argument 35 (hidden at rest), and a strut whose bone always shows."""
+    nodes = [edm.Node("model::Node", "root"),
+             edm.Node("model::ArgVisibilityNode", "chute out", parent=0, vis=[(35, [(0.1, 1.0)])]),
+             edm.Node("model::Bone", "chute bone", parent=1, matrix=np.eye(4)),
+             edm.Node("model::Bone", "strut bone", parent=0, matrix=np.eye(4))]
+    mat = edm.Material(name="m", material="def_material")
+    quad = np.array([0, 1, 2, 0, 2, 3], np.int64)
+
+    def skin(name, bone, pts):
+        return edm.Mesh("model::SkinNode", name, mat, np.asarray(pts, np.float32), quad, [(-1, -1, 0)], bones=[bone])
+
+    meshes = [edm.Mesh("model::RenderNode", "hull", mat,
+                       np.asarray([(-5, 0, -1), (5, 0, -1), (5, 1, 1), (-5, 1, 1)], np.float32), quad, [(0, -1, 0)]),
+              skin("brake", 2, [(-16, -1, -1), (-10, -1, -1), (-10, 1, 1), (-16, 1, 1)]),
+              skin("strut", 3, [(0, -1, -0.1), (0.2, -1, -0.1), (0.2, 0, 0.1), (0, 0, 0.1)])]
+    return edm.Edm(10, [mat], nodes, {"RENDER_NODES": meshes})
+
+
+def test_a_skinned_mesh_whose_bones_are_hidden_at_rest_is_left_out():
+    """A skinned mesh shows only where its bones do: the F-100D's drag chute and wheel chocks hang from bones under
+    visibility switches that are off at rest, and drew the aircraft 26 m long (it is 16.5 m)."""
+    got = models.assemble(_skinned_edm(), "air", "fighter")
+    v = np.concatenate([p[0] for p in got["parts"].values()])
+    assert v[:, 0].min() == pytest.approx(-5.0)  # no chute behind the tail
+    assert v[:, 1].min() == pytest.approx(-1.0)  # the strut, whose bone shows, stays
+    shown = models.assemble(_skinned_edm(), "air", "fighter", pose={35: 0.5})
+    v = np.concatenate([p[0] for p in shown["parts"].values()])
+    assert v[:, 0].min() == pytest.approx(-16.0)  # the chute out at argument 35 = 0.5
+
+
 def _heli_edm() -> edm.Edm:
     """A helicopter: a main rotor (argument 40, a full turn about y) whose blades show stopped only below 0 (a blur
     disc from 0 up), a tail rotor (argument 41, about z), and a hull."""

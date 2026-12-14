@@ -117,21 +117,23 @@ def local_matrix(n: edm.Node, args: dict) -> np.ndarray:
             v = _key(keys, args.get(arg, 0.0), True)
             if v is not None:
                 rot = rot @ _quat_matrix(v)
-        sc = b["scale"]
-        for arg, keys in n.scale:
-            v = _key(keys, args.get(arg, 0.0), False)
-            if v is not None:
-                sc = v[:3]
-        q2 = b["quat2"]
-        for arg, keys in n.scale_axes:
-            v = _key(keys, args.get(arg, 0.0), True)
-            if v is not None:
-                q2 = v
         # The base is the parts of an affine decomposition (3ds Max's): translation, rotation (quat1), and a scale
         # along axes turned by quat2 (U K U^T), which is no rotation of its own: a uniformly scaled T-80B barrel with
         # a quat2 pointed sideways when quat2 was applied as one.
-        u = _quat_matrix(q2)
-        return b["matrix"] @ _translate(pos) @ _quat_matrix(b["quat1"]) @ rot @ u @ _scale(sc) @ u.T
+        u = _quat_matrix(b["quat2"])
+        m = b["matrix"] @ _translate(pos) @ _quat_matrix(b["quat1"]) @ rot @ u @ _scale(b["scale"]) @ u.T
+        # Scale keys scale the node on top of its base scale, along their own axes (V K V^T), as position keys move it
+        # from its base position: the Otokar Cobra's suspension parts have a base scale of 0.015 and keys of 1 at
+        # rest, and a Snakeye's fins 0.006 and 1. Taken for the scale itself (0.11.0) they blew those parts up 66 and
+        # 166 times (a 253 m Cobra, a 77 m bomb).
+        for (arg, keys), (_arg, turns) in zip(n.scale, n.scale_axes or [(None, [])] * len(n.scale)):
+            v = _key(keys, args.get(arg, 0.0), False)
+            if v is None:
+                continue
+            q = _key(turns, args.get(arg, 0.0), True)
+            w = _quat_matrix(q) if q is not None else np.eye(4)
+            m = m @ w @ _scale(v[:3]) @ w.T
+        return m
     if n.matrix is not None:
         return n.matrix
     return np.eye(4)
@@ -441,6 +443,12 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0, pose: di
             continue
         if SKIP_NAME.search(m.name or ""):
             continue
+        if m.type == "model::SkinNode" and m.bones:
+            bones = [b for b in m.bones if 0 <= b < len(e.nodes)]
+            if bones and not vis[bones].any():
+                # A skinned mesh all of whose bones the game hides at rest (a visibility switch above them is off at
+                # its argument's rest value): the F-100D's deployed drag chute and its wheel chocks.
+                continue
         pos = m.positions[:, :3].astype(np.float64)
         tri = m.indices[: len(m.indices) - len(m.indices) % 3].reshape(-1, 3)
         if m.type == "model::SkinNode":
