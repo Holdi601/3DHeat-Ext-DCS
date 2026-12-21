@@ -146,6 +146,10 @@ def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator:
                   "lodSource": k.distance_source}
         if getattr(k, "stand_in", None):
             extras["standIn"] = k.stand_in
+        if k.prefix == "props":
+            # Buildings and other objects ask to be drawn with the level's structures (see-through over the heat in
+            # 3DHeat's heat views) once the viewer can; it draws instanced kinds solid for now.
+            extras["drawAs"] = "structure"
         if len(ids) > 1:
             extras["lodDistances"] = [float(d) for d in k.lod_distances]
         nodes.append({"name": label, "mesh": ids[0],

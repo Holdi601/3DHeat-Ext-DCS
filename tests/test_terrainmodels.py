@@ -245,6 +245,8 @@ def test_kinds_by_family_and_glb(tmp_path):
     assert "lodDistances" not in nodes["props:Lvl blk_light_pole"]["extras"]  # one level: nothing to switch
     tree = nodes["plants:Lvl european_beech"]["extras"]
     assert tree["triangles"] == [14, 4, 3] and tree["lodSource"] == "default"
+    # Buildings ask for the structures' look; trees are plants.
+    assert house["extras"]["drawAs"] == "structure" and "drawAs" not in tree
     prim = doc["meshes"][house["mesh"]]["primitives"]
     assert len(prim) == 1
     col = doc["accessors"][prim[0]["attributes"]["COLOR_0"]]
