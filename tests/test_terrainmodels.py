@@ -67,6 +67,17 @@ def test_reads_records_levels_and_shadows(tmp_path):
     assert [r.triangles for r in index] == [12, 0, 24, 12]
 
 
+def test_an_index_read_reads_the_index_alone(tmp_path):
+    import struct
+
+    path = sr.write_ref(tmp_path / "Set.ref", _house_recs())
+    raw = path.read_bytes()
+    (index,) = struct.unpack_from("<Q", raw, 8)
+    cut = tmp_path / "Cut.ref"
+    cut.write_bytes(raw[:index])  # the data past the index gone: an index read does not need it
+    assert [r.triangles for r in tm.read_ref(cut, geometry=False)] == [12, 0, 24]
+
+
 def test_a_candidate_record_does_not_swallow_a_real_one(tmp_path):
     # Eleven records: the header's count (u32 11) sits right before the first record's own tag (u32 11).
     recs = [sr.Rec(f"m{i}", *sr.box(3, 3, 3)) for i in range(11)]
