@@ -13,7 +13,9 @@ A level is a 3D model of the ground; a theatre is DCS World's word for a map.
 |---|---|
 | `ground:<Level>` | the terrain's own triangles, coloured by what the game draws over each |
 | `water:<Level>` | every triangle the game marks as under the sea, laid flat at sea level |
-| `structure:<Level>` | the theatre's buildings as boxes, where the game places them (below) |
+| `props:<Level> <model>` | one of the theatre's models (house, hangar, bridge, fence, pole, wire...) in its levels of detail, placed everywhere the game places it ([Objects](#objects)) |
+| `plants:<Level> <model>` | the same for a tree or bush |
+| `structure:<Level>` | buildings whose model the theatre's files do not hold, as boxes (all buildings with `--objects boxes`) |
 
 The natural ground (land, field, forest, rock, beach, town, seabed) takes the land's own colour instead of its class
 colour: per vertex in `COLOR_0` and as one JPEG over the ground's box (at most 4,096 pixels a side) with
@@ -78,20 +80,48 @@ file's), the middle of its points' box, the box, and the ground there. On the th
 (within a few hundred metres of the surveyed airport reference point: the
 middle of the taxiways, not the runway's).
 
-**Buildings.** `Scenes/<theatre>.scn5` places every object of the theatre
-(millions of them - trees, lamps, fences, wires, houses). The ones
-that are buildings by name and size (houses, flats, sheds, hangars,
-factories, towers, terminals: a fraction of the models, hundreds of
-thousands of placements) are drawn as boxes: each model's own bounding box from the
-file, turned to its heading and standing where the game puts it, from up to
-3 m below its origin (its footing on a slope) to its top. Trees, shrubs,
-lights, poles, wires, fences, walls, signs, vehicles, wagons, boats, cranes,
-masts, pylons and bridges are left out. No model shape or texture of the
-game is copied: a box per building, coloured by kind (house, block,
-industrial, airfield, tower, other). `<name>.json` lists them too
-(`buildings.rows`: x, z, base, height, half lengths, heading, kind) for the
-viewer's hybrid backdrop, which draws them in the game's towns instead of
-the mapped buildings. `--no-buildings` leaves them out.
+## Objects
+
+`Scenes/<theatre>.scn5` places every object of the theatre (millions of them - trees, lamps, fences, wires, houses).
+By default (`--objects models`) each is drawn as the theatre's own model, read from your install when the level is
+made: `Models/<set>/<set>.ref` (houses, flats, hangars, factories, towers, bridges, walls, fences, poles, wires,
+lights) and `SurfaceDetails/<species>.ref` (trees and bushes). On Caucasus 96 % of the placements have their model
+there. A placed tree whose model none of these files holds (a few older sets there, about 2 % of the placements) is
+drawn as the region's most placed tree, sized to its own box from the scene (`extras.standIn` names the tree used);
+light sources and the airfields' light points have no shape and are not drawn.
+
+Each model is one node with glTF's `EXT_mesh_gpu_instancing`:
+
+- the node's mesh is the model's finest level of detail, and `extras.lods` lists the meshes of its coarser levels
+  (finest first); each level is one primitive (positions, a colour per vertex);
+- `extras.lodDistances` is the distance (metres) up to which each level but the last is drawn: the game's own
+  ranges from `<set>.ref.m5` where it gives them (`extras.lodSource` `game`); trees get 120, 300 and 800 m (the
+  theatre's files give none for them; `lodSource` `default`), and a model without ranges gets 40 times its radius,
+  then twice the one before;
+- its placements are `TRANSLATION` (DCS metres) and `ROTATION` (the model's heading and tilt), one per placement; the
+  game places nothing mirrored and nothing scaled, so these are exact;
+- `extras` also carries the model's name (`kind`), its family (`buildings`, `objects`, `trees`), the triangles of
+  each level, the placement count and the tallest top.
+
+The 3DHeat viewer's **Level detail** draws them: *Full* the finest level everywhere (as in the game close up),
+*Simplified* the coarsest, *Auto* by the game's ranges.
+
+**Colours** (`COLOR_0`, sRGB, one per vertex) come from the model's own textures, read at a small mip level and not
+copied into the level: a level with a diffuse texture takes the texel under each vertex (`<set>.texture.zip`
+beside the `.ref`); a building's finest level, which the game draws with tiled detail textures, takes the colour
+of the nearest vertex of its next level facing the same way; a tree's leaves and bark each take their texture's
+mean colour over the part they use (the summer set in `vfstextures`; see-through texels left out). Where no texture
+is found or read: a tree's leaves green and its bark brown, a building its kind's colour (house, block, industrial,
+airfield, tower, other), other objects grey.
+
+A building whose model the files do not hold is still drawn as a box (`structure:<Level>`): its model's bounding box
+from the scene, turned to its heading and standing where the game puts it, from up to 3 m below its origin to its
+top. `--objects boxes` draws every building that way (houses, flats, sheds, hangars, factories, towers, terminals,
+told by name and size; other objects are left out), as levels before 0.13.0 did. `<name>.json` lists the buildings
+either way (`buildings.rows`: x, z, base, height, half lengths, heading, kind) for the viewer's hybrid backdrop,
+which draws them in the game's towns instead of the mapped buildings, and under `objects` the kinds, the placements
+drawn per family, where the ranges came from and the models placed without a shape in the files.
+`--no-trees` leaves the trees and bushes out; `--no-buildings` (or `--objects none`) every object.
 
 `<name>.json` also records the source file, its size and date, the tiles
 read, the triangle count per class, and how many of the theatre's towns land

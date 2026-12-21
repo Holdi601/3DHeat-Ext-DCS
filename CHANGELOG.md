@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.14.0
+
+- `level`: the theatre's placed objects are drawn as the theatre's own models instead of boxes: houses, flats,
+  hangars, factories, towers, bridges, walls, fences, poles, wires, lights and trees, read from the install's
+  `Models/<set>/<set>.ref` and `SurfaceDetails/*.ref` (a new reader, `terrainmodels`; the files are plain, not
+  enciphered). Each model is one node (`props:<Level> <model>`, trees and bushes `plants:<Level> <model>`) with
+  `EXT_mesh_gpu_instancing`: its finest level of detail as the mesh, its coarser levels in `extras.lods`, the
+  distances the game switches at in `extras.lodDistances` (from the set's `.ref.m5`; trees, which have none in the
+  files, 120, 300 and 800 m), and every placement as an instance (translation and rotation, exact). The 3DHeat
+  viewer's Level detail *Full* draws the game's finest shape everywhere. On Caucasus 96 % of the placements have
+  their model; placed trees without one get a stand-in tree sized to their box (`extras.standIn`).
+- `level`: colours per vertex from the models' own textures (read at a small mip for the colour, never embedded).
+- `level --objects boxes` keeps the earlier look (buildings as boxes); `--objects none` (or `--no-buildings`) leaves
+  every object out; `--no-trees` leaves out the trees and bushes. A level past the 4 GiB one `.glb` holds drops the
+  trees first, then the other models (buildings back to boxes). Buildings whose model no file holds stay boxes;
+  the `.json`'s `buildings.rows` (the viewer's hybrid backdrop) are unchanged, and a new `objects` key counts the
+  kinds, placements per family and where the distances came from.
+
 ## 0.13.1
 
 - `models`: textures a module keeps beside its models (a `Shapes/Textures` folder) are found too; the F4U-1D pilot

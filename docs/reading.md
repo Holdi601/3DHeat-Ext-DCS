@@ -56,11 +56,14 @@ the weapons, sensors and units came out as the files give them.
 
 ## Not read
 
-- **Buildings as shapes** (the models are `.edm` in `Models/`): boxes only,
-  on purpose. Their layout, and the scene's, is written down in
-  [`heat3d_ext_dcs/scene5.py`](https://github.com/Holdi601/3DHeat-Ext-DCS/blob/main/heat3d_ext_dcs/scene5.py); every theatre
-  installed reads (two older theatres in a variant layout the reader knows
-  too).
-- Trees, lights and the other objects of the scene: read, not drawn.
+- **The objects' textures as images**: the models' shapes and levels of detail are read (`Models/<set>/<set>.ref` and
+  `.ref.m5`, `SurfaceDetails/*.ref`: plain, neither compressed nor enciphered; their layout is written down in
+  [`heat3d_ext_dcs/terrainmodels.py`](https://github.com/Holdi601/3DHeat-Ext-DCS/blob/main/heat3d_ext_dcs/terrainmodels.py)),
+  their textures only for a colour per vertex, never embedded; the finest levels' tiled detail textures
+  (`fabricTextureArray`, `decalTextureArray`) not at all. The scene's own layout is in
+  [`heat3d_ext_dcs/scene5.py`](https://github.com/Holdi601/3DHeat-Ext-DCS/blob/main/heat3d_ext_dcs/scene5.py); every
+  theatre installed reads (two older theatres in a variant layout the reader knows too).
+- A placement's size variation (the scene's `SEED_SCALE`): every object is drawn at its model's own size.
+- Light sources (no shape), and placed models no `.ref` holds (trees among them get a stand-in tree).
 - **The road network as a graph** (`roads/*.rn4`): not decoded.
-- Textures, trees, the sea's waves, the terrain's own lower levels of detail.
+- The sea's waves, the terrain's own lower levels of detail.

@@ -72,8 +72,8 @@ def test_size_is_what_write_makes(dcs, tmp_path):
     seen = []
     monkey_size = glb.size
 
-    def record(parts):
-        seen.append(monkey_size(parts))
+    def record(parts, kinds=None):
+        seen.append(monkey_size(parts, kinds))
         return seen[-1]
 
     # The estimate is never short of the file, and not far over it either.
@@ -100,7 +100,7 @@ def test_past_4_gib_is_thinned_not_failed(dcs, tmp_path, monkeypatch, capsys):
         return real_build(*a, **k)
 
     monkeypatch.setattr(cli, "build", build)
-    monkeypatch.setattr(glb, "size", lambda parts: glb.LIMIT + 1 if not cells[-1] else real_size(parts))
+    monkeypatch.setattr(glb, "size", lambda parts, kinds=None: glb.LIMIT + 1 if not cells[-1] else real_size(parts, kinds))
     assert cli.main(["level", "TestTheatre", "--dcs", str(dcs), "-o", str(tmp_path / "thin")]) == 0
     meta = json.loads((tmp_path / "thin" / "TestTheatre.json").read_text(encoding="utf-8"))
     assert not cells[0] and cells[1:] == [cli.THIN_FIRST] and meta["cell"] == cli.THIN_FIRST and meta["buildings_in_glb"] is False

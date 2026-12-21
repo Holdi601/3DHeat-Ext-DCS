@@ -146,7 +146,9 @@ where it is otherwise. Exit status: 0 done; 1 failed (or too large, or for
 | `--name NAME` | the level's name (default: the theatre's) |
 | `--around LAT LON KM` / `--bounds X0 Z0 X1 Z1` | only a square around a point / a box in DCS metres |
 | `--cell M` | thin the mesh to *M* metres (default 0: the game's own triangles) |
-| `--seabed`, `--no-water`, `--no-buildings` | keep the sea floor; leave out the flat sea; leave out the buildings |
+| `--seabed`, `--no-water` | keep the sea floor; leave out the flat sea |
+| `--objects models\|boxes\|none` | the placed objects as the theatre's own models in their levels of detail (default), buildings as boxes, or none |
+| `--no-trees`, `--no-buildings` | leave out the trees and bushes; leave out every object (`--objects none`) |
 | `--force` | export a very large theatre whole at full detail |
 | `--projection LON0 FE FN` | Transverse Mercator constants for a theatre this tool does not know (see `fit`) |
 
@@ -244,7 +246,15 @@ holds the telemetry you load on top.
 |---|---|
 | `ground:<Level>` | the terrain's own triangles, coloured by what the game draws over each |
 | `water:<Level>` | every triangle the game marks as under the sea, laid flat at sea level |
-| `structure:<Level>` | the theatre's buildings as boxes, where the game places them |
+| `props:<Level> <model>` | one of the theatre's models (house, hangar, bridge, fence, pole...) in its levels of detail, every placement an instance (`EXT_mesh_gpu_instancing`) |
+| `plants:<Level> <model>` | the same for a tree or bush |
+| `structure:<Level>` | buildings whose model the theatre's files do not hold, as boxes (every building with `--objects boxes`) |
+
+The placed objects come from the theatre's own model files in your install (`Models/<set>/<set>.ref` and `.ref.m5`,
+`SurfaceDetails/*.ref`): each model once per level of detail, finest first (`extras.lods`), with the distances the
+game switches at (`extras.lodDistances`, from the `.m5`), so the viewer's Level detail *Full* draws the game's finest
+shape everywhere. Colours per vertex come from the models' own textures (read for the colour, never embedded).
+Details: [The level files: Objects](https://holdi601.github.io/3DHeat-Ext-DCS/output.html#objects).
 
 The natural ground (land, field, forest, rock, beach, town, seabed) takes the land's own colour: per vertex in
 `COLOR_0` and as one JPEG over the ground's box (at most 4,096 pixels a side) with `TEXCOORD_0`. The colour is the

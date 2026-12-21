@@ -1,0 +1,583 @@
+"""
+A theatre's own object models: `Mods/terrains/<theatre>/Models/<set>/<set>.ref` (the meshes) and `<set>.ref.m5`
+(each model's levels of detail and the distances the game draws them at). Houses, hangars, factories, towers,
+bridges, walls, fences, lamps, trees: whatever the theatre's scene (`scene5`) places by name. Read in memory to
+draw the level; nothing of these files is written anywhere but the level the user makes from their own install.
+
+Eagle Dynamics documents none of this. The layout below was read from the files themselves (the data, never the
+program). Neither file is compressed or enciphered; both start like `.surface5`:
+
+    0x00  u32 2, u32 0x30
+    0x08  u64 index length = where the data begins; every data offset counts from here
+    0x20  u32 n, the type name (`landscape4::lReferenceFile` / `lModels5File`), ...
+
+**`.ref`: records**, one per level of detail of a model (and one per ground shadow quad):
+
+    u32 11, u32 n, name[n]       the model's name, as the scene and the `.m5` give it
+    float32[4]                   (zero)
+    float32[6]                   bounds in the model's frame (min x y z, max x y z)
+    u32 g                        vertex sets (2: an indexed one and the same triangles unindexed)
+    u32 n, shader[n]             `VaryHouse4.1`, `VaryHouseLod4.1`, ...
+    u32 n, material[n]           `Building`, ...
+    u32 k, then k properties     u32 n, name[n], u32 0, u32 m, then m strings (`diffuseTexture`: its file)
+    u32 0xFFFFFFFF
+
+and its vertex sets, each `u32 2, u32 vertex count, u32 stream count` and the streams, written as in `.surface5`
+(`u32 1, u32 n, name[n], u16 element type, u16 element size, u32 flags, u64 byte count, u32 offset low,
+u16 offset high`): `P` (float32 x y z), `N`, texture coordinates (`UV0`, `diffuseTexCoord`), ... and, in the
+indexed set, `TRI` (three u32 a triangle). The unindexed set holds the same triangles once more, corner by corner
+(its vertex count is three times the indexed set's triangles): it is not read. A record whose set carries
+`occlusionTexCoord` and no normals is the model's ground shadow (a flat quad): not a level of detail.
+
+**`.ref.m5`**: per model its levels (`lod0`, `lod1`, ...), each with, per vertex set, four float64 distances: the
+range it fades in over and the range it fades out over (`lod0` of a hangar: 0, 0, 700, 700; `lod1`: 600, 700,
+9300, 7500). A level's distance here is where it has faded out (the largest of its sets' third values).
+
+**Trees and bushes** are `.ref` files of the same layout in `Mods/terrains/<theatre>/SurfaceDetails` (shader
+`Speedtree4.1`, material `Trees`), without an `.m5`. Their records come in file order a level at a time, each level
+its leaves and its bark (two textures), the last level the far cards (billboards).
+
+Triangles wind counter-clockwise seen from the side the stored normals point to (glTF's front faces); a tree's
+leaf cards are drawn from both sides by the game, wound either way.
+
+The model frame is DCS's: x forward, y up, z right; a scene's placement turns it into world metres (x north, y up,
+z east), the frame of the level's ground and of the glTF, so no axis is mirrored anywhere.
+"""
+
+from __future__ import annotations
+
+import re
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+REF_TYPE = b"landscape4::lReferenceFile"
+M5_TYPE = b"lModels5File"
+
+#: Lookaheads, so a candidate that turns out not to be one does not swallow the start of a real one after it.
+_RECORD = re.compile(rb"(?=\x0b\x00\x00\x00([\x01-\x40])\x00\x00\x00)", re.S)
+_SET = re.compile(rb"\x02\x00\x00\x00(....)([\x01-\x40])\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00P", re.S)
+_NAME = re.compile(rb"[A-Za-z0-9_\-\.\(\) ]+")
+_LOD = re.compile(rb"\x04\x00\x00\x00lod([0-9])")
+_M5_MODEL = re.compile(rb"(?=\x01\x00\x00\x00([\x01-\x40])\x00\x00\x00)")
+
+
+class RefError(ValueError):
+    """The file is not laid out the way this reader knows."""
+
+
+@dataclass
+class Piece:
+    """One level of detail of a model: its triangles in the model's frame."""
+
+    positions: np.ndarray  # float32 n x 3
+    triangles: np.ndarray  # uint32 m x 3
+    uv: np.ndarray | None = None  # float32 n x 2, where the set has diffuse texture coordinates
+    colours: np.ndarray | None = None  # float32 n x 3, where the level's parts have colours of their own (trees)
+
+
+@dataclass
+class Record:
+    name: str
+    shader: str
+    material: str
+    bounds: tuple
+    properties: dict = field(default_factory=dict)
+    shadow: bool = False
+    piece: Piece | None = None
+    at: int = 0
+
+    @property
+    def triangles(self) -> int:
+        return 0 if self.piece is None else int(len(self.piece.triangles))
+
+
+def _text(b: bytes, o: int) -> tuple[str, int]:
+    (n,) = struct.unpack_from("<I", b, o)
+    if n > 4096 or o + 4 + n > len(b):
+        raise RefError(f"string of {n} at {o}")
+    return b[o + 4:o + 4 + n].decode("latin-1"), o + 4 + n
+
+
+def _header(b: bytes, kind: bytes) -> int:
+    if len(b) < 0x30 or struct.unpack_from("<II", b, 0) != (2, 0x30):
+        raise RefError("not a DCS landscape file")
+    (index,) = struct.unpack_from("<Q", b, 8)
+    (n,) = struct.unpack_from("<I", b, 0x20)
+    if b[0x24:0x24 + n] != kind or index > len(b):
+        raise RefError(f"not a {kind.decode()} file")
+    return int(index)
+
+
+def _streams(b: bytes, o: int, count: int) -> dict:
+    out = {}
+    for _ in range(count):
+        one, n = struct.unpack_from("<II", b, o)
+        if one != 1 or n > 64:
+            raise RefError(f"stream entry at {o}")
+        name = b[o + 8:o + 8 + n].decode("latin-1")
+        o += 8 + n
+        typ, size, flags, nbytes, lo, hi = struct.unpack_from("<HHIQIH", b, o)
+        o += 22
+        out[name] = (typ, size, flags, int(nbytes), lo | (hi << 32))
+    return out
+
+
+def _array(data: memoryview, entry, dtype: str, width: int) -> np.ndarray | None:
+    _typ, _size, _flags, nbytes, offset = entry
+    item = np.dtype(dtype).itemsize * width
+    if nbytes % item or offset + nbytes > len(data):
+        return None
+    return np.frombuffer(data, dtype, nbytes // np.dtype(dtype).itemsize, offset).reshape(-1, width)
+
+
+def _properties(b: bytes, o: int) -> tuple[dict, int]:
+    (k,) = struct.unpack_from("<I", b, o)
+    if k > 256:
+        raise RefError(f"{k} properties at {o}")
+    o += 4
+    out = {}
+    for _ in range(k):
+        name, o = _text(b, o)
+        _zero, m = struct.unpack_from("<II", b, o)
+        o += 8
+        if m > 64:
+            raise RefError(f"{m} values at {o}")
+        vals = []
+        for _ in range(m):
+            v, o = _text(b, o)
+            vals.append(v)
+        out[name] = vals[0] if len(vals) == 1 else vals
+    return out, o
+
+
+def read_ref(path: str | Path, names: set[str] | None = None, geometry: bool = True) -> list[Record]:
+    """Every record of a `.ref` (those of `names` only, when given), with its level's triangles (`geometry`)."""
+    b = Path(path).read_bytes()
+    index = _header(b, REF_TYPE)
+    head = b[:index]
+    data = memoryview(b)[index:]
+    starts: list[tuple[int, str, int]] = []
+    for m in _RECORD.finditer(head):
+        n = m.group(1)[0]
+        o = m.start() + 8
+        raw = head[o:o + n]
+        if len(raw) < n or not _NAME.fullmatch(raw):
+            continue
+        o += n
+        if o + 48 > len(head):
+            continue
+        bounds = struct.unpack_from("<6f", head, o + 16)
+        (g,) = struct.unpack_from("<I", head, o + 40)
+        if not (1 <= g <= 16 and all(np.isfinite(bounds))):
+            continue
+        try:
+            shader, p = _text(head, o + 44)
+        except RefError:
+            continue
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*[0-9]\.[0-9]", shader):
+            continue
+        starts.append((m.start(), raw.decode("latin-1"), o + 16))
+    out: list[Record] = []
+    for i, (at, name, bo) in enumerate(starts):
+        if names is not None and name not in names:
+            continue
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(head)
+        bounds = struct.unpack_from("<6f", head, bo)
+        shader, o = _text(head, bo + 28)
+        material, o = _text(head, o)
+        try:
+            props, o = _properties(head, o)
+        except (RefError, struct.error):
+            props = {}
+        rec = Record(name, shader, material, tuple(float(v) for v in bounds), props, at=at)
+        for sm in _SET.finditer(head, o, end):
+            (nv,) = struct.unpack_from("<I", sm.group(1))
+            try:
+                st = _streams(head, sm.start() + 12, sm.group(2)[0])
+            except (RefError, struct.error):
+                continue
+            if "occlusionTexCoord" in st and "N" not in st:
+                rec.shadow = True
+                continue
+            if "TRI" not in st or "P" not in st:
+                continue
+            if geometry:
+                pos = _array(data, st["P"], "<f4", 3)
+                tri = _array(data, st["TRI"], "<u4", 3)
+                if pos is None or tri is None or len(pos) != nv or (len(tri) and int(tri.max()) >= len(pos)):
+                    continue
+                uvs = st.get("diffuseTexCoord") or st.get("UV0")
+                uv = _array(data, uvs, "<f4", 2) if uvs is not None and uvs[3] == nv * 8 else None
+                rec.piece = Piece(np.array(pos, np.float32), np.array(tri, np.uint32),
+                                  None if uv is None else np.array(uv, np.float32))
+            else:
+                rec.piece = Piece(np.zeros((nv, 3), np.float32), np.zeros((st["TRI"][3] // 12, 3), np.uint32))
+            break
+        out.append(rec)
+    return out
+
+
+def read_m5(path: str | Path) -> dict[str, dict[int, float]]:
+    """Model name -> {level number: the distance (m) it has faded out by} from a `.ref.m5`."""
+    b = Path(path).read_bytes()
+    _header(b, M5_TYPE)
+    models: list[tuple[int, str]] = []
+    for m in _M5_MODEL.finditer(b):
+        n = m.group(1)[0]
+        o = m.start() + 8
+        raw = b[o:o + n]
+        if len(raw) == n and _NAME.fullmatch(raw) and not re.fullmatch(rb"lod[0-9]", raw):
+            # A model's entry: its name, then its bounds (six floats, unset ones the largest float).
+            nxt = b[o + n:o + n + 4]
+            if len(nxt) == 4 and nxt in (b"\xff\xff\x7f\x7f",):
+                models.append((m.start(), raw.decode("latin-1")))
+    out: dict[str, dict[int, float]] = {}
+    for i, (at, name) in enumerate(models):
+        end = models[i + 1][0] if i + 1 < len(models) else len(b)
+        lods: dict[int, float] = {}
+        for lm in _LOD.finditer(b, at, end):
+            k = int(lm.group(1))
+            o = lm.start()
+            far = 0.0
+            # Each vertex set's four distances: 45 bytes past the level's name, then every 148 bytes.
+            for s in range(8):
+                p = o + 45 + 148 * s
+                if p + 32 > end:
+                    break
+                vals = struct.unpack_from("<4d", b, p)
+                if not all(np.isfinite(vals)) or not (0 <= vals[0] <= vals[1] <= 1e7 and 0 < vals[2] <= 1e7):
+                    break
+                far = max(far, vals[2])
+            if far > 0:
+                lods[k] = far
+        if lods:
+            out.setdefault(name, {}).update(lods)
+    return out
+
+
+@dataclass
+class Model:
+    """A model's levels of detail, finest first, and the distance up to which the game draws each."""
+
+    name: str
+    levels: list[Piece]
+    distances: list[float | None]
+    shaders: list[str]
+    bounds: tuple
+    tree: bool = False
+    stand_in: str | None = None  # drawn with another model's shape (the one named), sized to this one's box
+    sources: list | None = None  # per level, the records it is made of (in the order its piece joins them)
+
+    @property
+    def triangles(self) -> list[int]:
+        return [int(len(p.triangles)) for p in self.levels]
+
+
+#: Colours of a tree's parts (its own textures are not read): bark, and leaves (and the far cards).
+BARK = (0.36, 0.29, 0.21)
+LEAVES = (0.27, 0.37, 0.18)
+
+
+def is_tree(r: Record) -> bool:
+    """A tree or bush (`SurfaceDetails`): drawn as plants, its levels each made of several records."""
+    return r.material.lower() == "trees" or r.shader.lower().startswith(("speedtree", "treeinstancer"))
+
+
+def merge(pieces: list[Piece], colours: list[tuple] | None = None) -> Piece:
+    """Pieces as one (one primitive a level), each piece's vertices in its colour when `colours` are given."""
+    pos, tri, cols = [], [], []
+    at = 0
+    for i, p in enumerate(pieces):
+        pos.append(np.asarray(p.positions, np.float32))
+        tri.append(np.asarray(p.triangles, np.int64) + at)
+        if colours is not None:
+            cols.append(np.broadcast_to(np.asarray(colours[i], np.float32), (len(p.positions), 3)))
+        at += len(p.positions)
+    return Piece(np.concatenate(pos), np.concatenate(tri).astype(np.uint32),
+                 colours=np.concatenate(cols).astype(np.float32) if cols else None)
+
+
+def tree_levels(recs: list[Record]) -> list[list[Record]]:
+    """A tree's records in file order grouped into its levels: a level is its leaves and its bark (each with a
+    texture of its own); a record whose texture the level already has starts the next level. The far cards
+    (records with a billboard texture: an upright cross and a flat one, one texture) are the last level, together."""
+    out: list[list[Record]] = []
+    cards: list[Record] = []
+    seen: set = set()
+    for r in sorted(recs, key=lambda r: r.at):
+        tex = str(r.properties.get("diffuseTexture", "")).lower()
+        if "billboard" in tex:
+            cards.append(r)
+            continue
+        if not out or tex in seen:
+            out.append([])
+            seen = set()
+        out[-1].append(r)
+        seen.add(tex)
+    return out + ([cards] if cards else [])
+
+
+def _tree_model(name: str, recs: list[Record]) -> Model:
+    levels = []
+    for group in tree_levels(recs):
+        cols = [BARK if "bark" in str(r.properties.get("diffuseTexture", "")).lower() else LEAVES for r in group]
+        levels.append((group, merge([r.piece for r in group], cols)))
+    levels.sort(key=lambda g: -len(g[1].triangles))
+    lo = np.min([r.bounds[:3] for g, _ in levels for r in g], axis=0)
+    hi = np.max([r.bounds[3:] for g, _ in levels for r in g], axis=0)
+    return Model(name, [p for _g, p in levels], [None] * len(levels), [g[0].shader for g, _ in levels],
+                 tuple(float(v) for v in (*lo, *hi)), tree=True, sources=[g for g, _ in levels])
+
+
+def models_of(records: list[Record], distances: dict[str, dict[int, float]] | None = None) -> dict[str, Model]:
+    """Each model's levels from its records: those with triangles, finest (most triangles) first, a level with as
+    many triangles as the one before left out; distances from the `.m5` by level number where it has them. A
+    tree's levels are its records grouped (`tree_levels`), each group one piece."""
+    by: dict[str, list[Record]] = {}
+    for r in records:
+        if r.piece is not None and len(r.piece.triangles) and not r.shadow:
+            by.setdefault(r.name, []).append(r)
+    out = {}
+    for name, recs in by.items():
+        if all(is_tree(r) for r in recs):
+            out[name] = _tree_model(name, recs)
+            continue
+        recs = sorted(recs, key=lambda r: -r.triangles)
+        kept: list[Record] = []
+        for r in recs:
+            if kept and r.triangles == kept[-1].triangles:
+                continue
+            kept.append(r)
+        known = sorted((distances or {}).get(name, {}).items())
+        far = [d for _k, d in known]
+        dists: list[float | None] = [far[i] if i < len(far) else None for i in range(len(kept))]
+        lo = np.min([r.bounds[:3] for r in kept], axis=0)
+        hi = np.max([r.bounds[3:] for r in kept], axis=0)
+        out[name] = Model(name, [r.piece for r in kept], dists, [r.shader for r in kept],
+                          tuple(float(v) for v in (*lo, *hi)), sources=[[r] for r in kept])
+    return out
+
+
+class Textures:
+    """The theatre's textures by file name: a `.ref`'s own `<set>.texture.zip` first, then the summer and season-less
+    archives of `vfstextures` (the trees' atlases). Read only as far as a colour needs: a small mip level."""
+
+    SIDE = 256
+
+    def __init__(self, theatre: Path):
+        self.theatre = Path(theatre)
+        self._index: dict[str, tuple[Path, str]] | None = None
+        self._local: dict[Path, dict[str, str]] = {}
+        self._images: dict[tuple, np.ndarray | None] = {}
+        self.unreadable = 0
+
+    @staticmethod
+    def _names(z: Path) -> dict[str, str]:
+        import zipfile
+
+        try:
+            with zipfile.ZipFile(z) as f:
+                return {n.lower(): n for n in f.namelist()}
+        except (OSError, zipfile.BadZipFile, ValueError, NotImplementedError):
+            return {}
+
+    def index(self) -> dict[str, tuple[Path, str]]:
+        if self._index is None:
+            self._index = {}
+            vfs = self.theatre / "vfstextures"
+            zips = sorted(vfs.glob("*.zip")) if vfs.is_dir() else []
+            for z in zips:
+                if re.search(r"autumn|winter|spring|\.min\.", z.name, re.I):
+                    continue
+                for k, n in self._names(z).items():
+                    self._index.setdefault(k, (z, n))
+        return self._index
+
+    def _find(self, name: str, near: Path | None) -> tuple[Path, str] | None:
+        key = name.lower()
+        keys = (key + ".dds", key) if not key.endswith(".dds") else (key,)
+        if near is not None:
+            z = near.with_name(near.stem + ".texture.zip")
+            if z not in self._local:
+                self._local[z] = self._names(z) if z.is_file() else {}
+            for k in keys:
+                if k in self._local[z]:
+                    return z, self._local[z][k]
+        for k in keys:
+            if k in self.index():
+                return self.index()[k]
+        return None
+
+    def image(self, name: str, near: Path | None = None) -> np.ndarray | None:
+        """The texture as float32 RGBA (h, w, 4) in 0..1 (sRGB), at most `SIDE` pixels a side; None when not found
+        or not readable."""
+        if not name:
+            return None
+        hit = self._find(name, near)
+        if hit is None:
+            return None
+        if hit not in self._images:
+            import zipfile
+
+            from . import textures
+
+            im = None
+            try:
+                with zipfile.ZipFile(hit[0]) as f:
+                    im = textures.decode(f.read(hit[1]), self.SIDE)
+            except (OSError, zipfile.BadZipFile, ValueError, NotImplementedError):
+                im = None
+            if im is None:
+                self.unreadable += 1
+            self._images[hit] = None if im is None else np.asarray(im, np.float32) / 255.0
+        return self._images[hit]
+
+
+def sample(img: np.ndarray, uv: np.ndarray) -> np.ndarray:
+    """The texel under each texture coordinate (repeating), RGB (n, 3)."""
+    h, w = img.shape[:2]
+    uv = np.asarray(uv, np.float64)
+    x = np.clip((np.mod(uv[:, 0], 1.0) * w).astype(np.int64), 0, w - 1)
+    y = np.clip((np.mod(uv[:, 1], 1.0) * h).astype(np.int64), 0, h - 1)
+    return img[y, x, :3]
+
+
+def mean_colour(img: np.ndarray, uv: np.ndarray) -> np.ndarray | None:
+    """The mean colour of the texels a piece's coordinates span (their box, inside 0..1), weighted by alpha (leaf
+    cards are mostly see-through); None when nothing there is opaque."""
+    h, w = img.shape[:2]
+    uv = np.clip(np.asarray(uv, np.float64), 0.0, 1.0)
+    x0, x1 = int(uv[:, 0].min() * w), int(np.ceil(uv[:, 0].max() * w))
+    y0, y1 = int(uv[:, 1].min() * h), int(np.ceil(uv[:, 1].max() * h))
+    part = img[y0:max(y1, y0 + 1), x0:max(x1, x0 + 1)]
+    a = part[:, :, 3:4]
+    if not part.size or float(a.sum()) < 1e-3:
+        return None
+    return (part[:, :, :3] * a).sum((0, 1)) / a.sum()
+
+
+def _normals(p: Piece) -> np.ndarray:
+    v = np.asarray(p.positions, np.float64)
+    f = np.asarray(p.triangles, np.int64)
+    fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    n = np.zeros_like(v)
+    for k in range(3):
+        np.add.at(n, f[:, k], fn)
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+
+def transfer(fine: Piece, coarse: Piece, size: float) -> np.ndarray:
+    """Colours for `fine`'s vertices from the nearest vertex of `coarse` (coloured) facing the same way: distance plus
+    a penalty of `size` for opposite normals, so a wall does not take the roof's colour."""
+    pf, pc = np.asarray(fine.positions, np.float64), np.asarray(coarse.positions, np.float64)
+    nf, nc = _normals(fine), _normals(coarse)
+    out = np.empty((len(pf), 3), np.float32)
+    step = max(1, 4_000_000 // max(len(pc), 1))
+    for a in range(0, len(pf), step):
+        d = ((pf[a:a + step, None, :] - pc[None, :, :]) ** 2).sum(2)
+        d += (size * 0.5) ** 2 * ((nf[a:a + step, None, :] - nc[None, :, :]) ** 2).sum(2)
+        out[a:a + step] = coarse.colours[d.argmin(1)]
+    return out
+
+
+def paint(model: Model, textures: Textures, near: Path | None = None) -> int:
+    """Colour the model's levels from its own textures where they can be read: a tree's leaves and bark each their
+    texture's mean colour, a level with a diffuse texture by the texel under each vertex, a level without one
+    (a building's finest, drawn with tiled detail textures) from the nearest coloured level. Returns the levels
+    coloured from a texture."""
+    if not model.sources:
+        return 0
+    got = 0
+    for i, recs in enumerate(model.sources):
+        piece = model.levels[i]
+        if model.tree:
+            cols = []
+            hit = False
+            for r in recs:
+                img = textures.image(str(r.properties.get("diffuseTexture", "")), near)
+                c = None if img is None or r.piece.uv is None else mean_colour(img, r.piece.uv)
+                hit |= c is not None
+                fallback = BARK if "bark" in str(r.properties.get("diffuseTexture", "")).lower() else LEAVES
+                cols.append(np.broadcast_to(np.asarray(fallback if c is None else c, np.float32),
+                                            (len(r.piece.positions), 3)))
+            if hit:
+                piece.colours = np.concatenate(cols).astype(np.float32)
+                got += 1
+            continue
+        r = recs[0]
+        img = textures.image(str(r.properties.get("diffuseTexture", "")), near)
+        if img is not None and r.piece.uv is not None and len(r.piece.uv) == len(piece.positions):
+            piece.colours = sample(img, r.piece.uv).astype(np.float32)
+            got += 1
+    if not model.tree:
+        lo, hi = np.asarray(model.bounds[:3]), np.asarray(model.bounds[3:])
+        size = max(float(np.linalg.norm(hi - lo)), 1.0)
+        for i in range(len(model.levels) - 2, -1, -1):
+            if model.levels[i].colours is None and model.levels[i + 1].colours is not None:
+                model.levels[i].colours = transfer(model.levels[i], model.levels[i + 1], size)
+    return got
+
+
+def model_files(theatre: Path) -> list[Path]:
+    """The theatre's `.ref` files (each with its `.m5` beside it where there is one): its objects (`Models`) and
+    its trees and bushes (`SurfaceDetails`)."""
+    out = []
+    for sub, pattern in (("Models", "**/*.ref"), ("SurfaceDetails", "*.ref")):
+        root = Path(theatre) / sub
+        if root.is_dir():
+            out += sorted(p for p in root.glob(pattern) if p.is_file())
+    return out
+
+
+class Library:
+    """A theatre's models by name, read from its `.ref` files on first use (only the models asked for)."""
+
+    def __init__(self, theatre: Path, files: list[Path] | None = None, colours: bool = True):
+        self.files = files if files is not None else model_files(theatre)
+        self.textures = Textures(theatre) if colours else None
+        self.painted = 0  # levels coloured from a texture
+        self._where: dict[str, Path] | None = None
+        self._got: dict[str, Model | None] = {}
+        self.errors: dict[str, str] = {}
+
+    def where(self) -> dict[str, Path]:
+        if self._where is None:
+            self._where = {}
+            for f in self.files:
+                try:
+                    for r in read_ref(f, geometry=False):
+                        self._where.setdefault(r.name.lower(), f)
+                except (RefError, OSError, struct.error) as e:
+                    self.errors[f.name] = f"{type(e).__name__}: {e}"
+        return self._where
+
+    def load(self, names: list[str]) -> dict[str, Model]:
+        """The models of `names` that the theatre has (lower-case keys)."""
+        want: dict[Path, set[str]] = {}
+        where = self.where()
+        for n in names:
+            k = n.lower()
+            if k in self._got or k not in where:
+                continue
+            want.setdefault(where[k], set()).add(k)
+        for f, keys in want.items():
+            try:
+                recs = read_ref(f)
+                m5 = f.with_name(f.name + ".m5")
+                dist = read_m5(m5) if m5.is_file() else {}
+                dist = {k.lower(): v for k, v in dist.items()}
+                for r in recs:
+                    r.name = r.name.lower()
+                got = models_of([r for r in recs if r.name in keys], dist)
+                if self.textures is not None:
+                    for m in got.values():
+                        self.painted += paint(m, self.textures, f)
+            except (RefError, OSError, struct.error) as e:
+                self.errors[f.name] = f"{type(e).__name__}: {e}"
+                got = {}
+            for k in keys:
+                self._got[k] = got.get(k)
+        return {n.lower(): self._got[n.lower()] for n in names if self._got.get(n.lower()) is not None}

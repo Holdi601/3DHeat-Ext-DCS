@@ -8,7 +8,8 @@ nav_order: 3
 ```text
 heat3d-dcs-maps level <theatre> -o <folder> [--dcs FOLDER] [--name NAME]
                       [--around LAT LON KM | --bounds X0 Z0 X1 Z1] [--cell M]
-                      [--seabed] [--no-water] [--no-buildings] [--force]
+                      [--seabed] [--no-water] [--objects models|boxes|none]
+                      [--no-trees] [--no-buildings] [--force]
                       [--projection LON0 FE FN]
 ```
 
@@ -46,7 +47,9 @@ A region of the same synthetic theatre, by DCS metres:
 | `--cell M` | `0` | thin the mesh: every vertex within *M* metres becomes one (0: the game's own triangles) |
 | `--seabed` | off | keep the sea floor as ground (by default it is left out) |
 | `--no-water` | off | leave out the flat sea |
-| `--no-buildings` | off | leave out the buildings of the theatre's scene |
+| `--objects` | `models` | the scene's placed objects: `models` draws houses, hangars, bridges, fences, poles, wires, trees and bushes as the theatre's own models in their levels of detail ([The level files](output.md#objects)); `boxes` draws the buildings as plain boxes (the look before 0.13.0); `none` leaves them out |
+| `--no-trees` | off | with `--objects models`: leave out the trees and bushes (most of a theatre's placements) |
+| `--no-buildings` | off | the same as `--objects none` |
 | `--force` | off | export a very large map whole at full detail |
 | `--projection LON0 FE FN` | the theatre's | Transverse Mercator constants for a theatre this tool does not know ([fit](fit.md)) |
 
@@ -78,6 +81,10 @@ ones are tens of millions of vertices. Above 30 million vertices to read, `level
 stops (exit status 1) and asks for a region, a thinner mesh (`--cell 50`) or
 `--force`.
 
+The theatre's objects add to that: each model is stored once per level of detail, each placement as 28 bytes
+(position and turn). A theatre places millions of trees; one `.glb` holds at most 4 GiB, and past it the trees are
+left out first (with a message), then the other models (buildings back to boxes). A region keeps them all.
+
 Exit status: 0 done; 1 failed or too large; 2 the install or the theatre was
 not found (the theatres found are listed).
 
@@ -89,6 +96,7 @@ heat3d-dcs-maps level <theatre> --around <lat> <lon> 12 -o levels --name Part   
 heat3d-dcs-maps level <theatre> --bounds 1000 2000 1390 2390 -o levels          # a box in DCS metres
 heat3d-dcs-maps level <theatre> --cell 50 -o levels                             # whole, thinned to 50 m
 heat3d-dcs-maps level <theatre> --no-buildings --no-water -o levels             # the ground alone
+heat3d-dcs-maps level <theatre> --around <lat> <lon> 5 --no-trees -o levels     # objects, no trees
 ```
 
 What is in the files: [The level files](output.md).

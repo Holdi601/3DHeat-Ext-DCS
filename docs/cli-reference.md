@@ -54,7 +54,8 @@ options:
 ```text
 usage: heat3d-dcs-maps level [-h] -o OUT [--dcs DCS] [--name NAME] [--cell CELL]
                              [--around LAT LON KM | --bounds X0 Z0 X1 Z1] [--seabed]
-                             [--no-water] [--no-buildings] [--class-colours] [--force]
+                             [--no-water] [--objects {models,boxes,none}] [--no-trees]
+                             [--no-buildings] [--class-colours] [--force]
                              [--projection LON0 FE FN]
                              theatre
 
@@ -72,7 +73,13 @@ options:
   --bounds X0 Z0 X1 Z1  only this box, in DCS metres (x north, z east)
   --seabed              keep the sea floor as ground (default: left out)
   --no-water            leave out the flat sea
-  --no-buildings        leave out the buildings of the theatre's scene
+  --objects {models,boxes,none}
+                        the scene's placed objects: the theatre's own models in their
+                        levels of detail (default), buildings as plain boxes (the
+                        earlier look), or none
+  --no-trees            leave out the trees and bushes (with --objects models)
+  --no-buildings        leave out the buildings of the theatre's scene (the same as
+                        --objects none)
   --class-colours       colour the ground by class only, not with the land's own
                         colour where the theatre has it
   --force               export a very large map whole at full detail
@@ -148,4 +155,4 @@ Parts of the test level (each named `<part>:<Level>`): `ground`, `water` (a thea
 
 ### `<name>.json`
 
-Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `buildings_in_glb`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `ground_colour`, `towns_on_land`, `towns`, `airfields`, `buildings`, `glb_bytes`, `seconds`.
+Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `buildings_in_glb`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `ground_colour`, `towns_on_land`, `towns`, `airfields`, `buildings`, `objects`, `glb_bytes`, `seconds`.

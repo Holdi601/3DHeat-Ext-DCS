@@ -1,7 +1,10 @@
 """
 A theatre's buildings as plain boxes: the game's own placements (scene5),
 each drawn as its model's box - footprint, height, heading - and nothing of
-the model itself. No mesh or texture of the game is copied.
+the model itself. Levels draw the theatre's own models (`terrainmodels`,
+`terrainkinds`) by default; boxes are for `level --objects boxes`, for the
+buildings whose model no file holds, and for the viewer's hybrid backdrop
+(the `.json`'s rows).
 
 Which models are buildings is told by name and by box. Trees, shrubs,
 lamps, runway lights, wires, fences, walls, signs, vehicles, wagons, boats,

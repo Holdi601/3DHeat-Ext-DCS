@@ -24,11 +24,11 @@ class TooLarge(ValueError):
     """The parts make a .glb past `LIMIT`."""
 
 
-def size(parts: list[tuple[str, list[Primitive]]]) -> int:
-    """About the size of the .glb `write` makes of `parts`, in bytes, without making it: the binary
-    chunk exactly, the JSON generously (a few hundred bytes an accessor)."""
-    blob = 0
-    accessors = 0
+def size(parts: list[tuple[str, list[Primitive]]], kinds: list | None = None) -> int:
+    """About the size of the .glb `write` makes of `parts` (and instanced `kinds`), in bytes, without making it:
+    the binary chunk exactly, the JSON generously (a few hundred bytes an accessor)."""
+    blob = sum(k.nbytes() + 64 for k in kinds or [])
+    accessors = sum(3 * len(k.shapes) + 2 + 4 for k in kinds or [])
     for _, prims in parts:
         for p in prims:
             if not len(p.triangles):
@@ -48,12 +48,16 @@ def size(parts: list[tuple[str, list[Primitive]]]) -> int:
 
 
 def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator: str = "heat3d_ext_dcs",
-          images: list[tuple[bytes, str]] | None = None) -> int:
+          images: list[tuple[bytes, str]] | None = None, kinds: list | None = None, level: str = "") -> int:
     """Write the .glb; returns its size in bytes. Raises `TooLarge` before writing anything when
     the parts do not fit one .glb. `images` [(bytes, mime)]: the textures primitives name by index (`image`,
-    with `uv`); each becomes a material of its own (base colour texture, clamped at its edges)."""
+    with `uv`); each becomes a material of its own (base colour texture, clamped at its edges).
+
+    `kinds` (`terrainkinds.Kind`): each a node `<prefix>:<level> <name>` with `EXT_mesh_gpu_instancing` over its
+    finest shape (one primitive: POSITION, COLOR_0), its coarser shapes' meshes in `extras.lods`, the distance up
+    to which each but the last is drawn in `extras.lodDistances`, its placements as TRANSLATION and ROTATION."""
     images = images or []
-    need = size(parts) + sum(len(b) + 4 for b, _ in images)
+    need = size(parts, kinds) + sum(len(b) + 4 for b, _ in images)
     if need > LIMIT:
         raise TooLarge(f"{need / 2**30:.1f} GiB: past the 4 GiB one .glb can hold")
     blob = bytearray()
@@ -105,6 +109,48 @@ def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator:
         meshes.append({"name": name, "primitives": out})
         nodes.append({"name": name, "mesh": len(meshes) - 1})
 
+    def plain(array: np.ndarray, kind: str, **extra) -> int:
+        """An accessor of float32 instance data: a buffer view without a target, as the extension asks."""
+        blob.extend(b"\0" * (-len(blob) % 4))
+        raw = np.ascontiguousarray(array, "<f4").tobytes()
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(raw)})
+        blob.extend(raw)
+        accessors.append({"bufferView": len(views) - 1, "componentType": 5126, "count": int(len(array)),
+                          "type": kind, **extra})
+        return len(accessors) - 1
+
+    def shape(label: str, verts: np.ndarray, faces: np.ndarray, cols: np.ndarray) -> int:
+        verts = np.ascontiguousarray(verts, "<f4")
+        rgba = np.empty((len(verts), 4), np.uint8)
+        rgba[:, :3] = np.clip(np.round(np.asarray(cols, np.float32) * 255), 0, 255)
+        rgba[:, 3] = 255
+        attributes = {"POSITION": add(verts, 34962, "VEC3", 5126, bounds=True),
+                      "COLOR_0": add(rgba, 34962, "VEC4", 5121)}
+        accessors[-1]["normalized"] = True
+        short = len(verts) <= 65535
+        index = add(np.asarray(faces).astype("<u2" if short else "<u4").reshape(-1), 34963, "SCALAR",
+                    5123 if short else 5125)
+        meshes.append({"name": label, "primitives": [{"attributes": attributes, "indices": index, "mode": 4}]})
+        return len(meshes) - 1
+
+    for k in kinds or []:
+        if not k.count or not k.shapes or not len(k.shapes[0][1]):
+            continue
+        label = f"{k.prefix}:{level} {k.name}" if level else f"{k.prefix}:{k.name}"
+        ids = [shape(label if i == 0 else f"{label} {k.labels[i]}", *s) for i, s in enumerate(k.shapes)]
+        t = np.asarray(k.translation, np.float32)
+        attrs = {"TRANSLATION": plain(t, "VEC3", min=t.min(axis=0).tolist(), max=t.max(axis=0).tolist()),
+                 "ROTATION": plain(k.rotation, "VEC4")}
+        extras = {"kind": k.name, "family": k.family, "lods": ids[1:], "levels": list(k.labels),
+                  "triangles": k.triangles, "count": int(k.count), "height": round(float(k.height), 3),
+                  "lodSource": k.distance_source}
+        if getattr(k, "stand_in", None):
+            extras["standIn"] = k.stand_in
+        if len(ids) > 1:
+            extras["lodDistances"] = [float(d) for d in k.lod_distances]
+        nodes.append({"name": label, "mesh": ids[0],
+                      "extensions": {"EXT_mesh_gpu_instancing": {"attributes": attrs}}, "extras": extras})
+
     doc = {
         "asset": {"version": "2.0", "generator": generator},
         "scene": 0,
@@ -112,6 +158,9 @@ def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator:
         "nodes": nodes,
         "meshes": meshes,
     }
+    if any("extensions" in n for n in nodes):
+        # Not required: a reader without it still shows each kind's finest shape once, at the origin.
+        doc["extensionsUsed"] = ["EXT_mesh_gpu_instancing"]
     if images:
         imgs = []
         for data, mime in images:
@@ -162,7 +211,7 @@ def read(path: str | Path) -> tuple[dict, bytes]:
 def accessor(doc: dict, blob: bytes, index: int) -> np.ndarray:
     a = doc["accessors"][index]
     v = doc["bufferViews"][a["bufferView"]]
-    dtype = {5126: "<f4", 5125: "<u4", 5121: "u1"}[a["componentType"]]
+    dtype = {5126: "<f4", 5125: "<u4", 5123: "<u2", 5121: "u1"}[a["componentType"]]
     width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]
     arr = np.frombuffer(blob, dtype, count=a["count"] * width, offset=v.get("byteOffset", 0) + a.get("byteOffset", 0))
     return arr.reshape(a["count"], width) if width > 1 else arr
