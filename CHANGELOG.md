@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0
+
+- `models`: soldiers get their joints (`rig` format 1 in the pack's index: hips, knees, ankles, shoulders, elbows,
+  wrists, pelvis, waist, neck, head), so 3DHeat makes them walk, crouch, lie and aim. They come from the soldier's own
+  skeleton; the four older standing soldiers without one (`Soldier M4`, `Soldier M249`, the two paratroopers) have
+  measured ones. Soldiers the game shows in one fixed pose (`Soldier AK`, `Soldier RPG`, the crews' chiefs, the `JTAC`)
+  have none; `movingAs` names the soldier of the pack drawn in their place while they move.
+- `models`: every infantry type is drawn with the model the game uses for it: `Infantry AK` (it had an old kneeling
+  one), `Infantry AK ver2`, `ver3`, `Infantry AK Ins`, `Soldier M4 GRG`, `Soldier AK`, the Igla and Stinger gunners and
+  their chiefs, the `JTAC`, and the WWII soldiers (American, British, German; their uniforms, kept in another module,
+  are now found). Shoulder-launched missile crews are people (`manpads`), no ground vehicles.
+- `models`: the ejected crews under the names recordings give them (`PILOT_F86`, `F-15E_PILOTF`, `F-4E_WSO`,
+  `F-4E_SEAT_PILOT`...), hanging under their open canopies or strapped into their seats (class `aircrew`). A unit drawn
+  at an argument other than rest has its skinned meshes moved by their bones as the game does. The canopy's thin lines
+  are kept when a crew's far levels are simplified. The unit's origin is the game's: at the hips.
+- `models`: a texture found neither in the model's own module nor in `Bazar` is looked for in every module's, as the
+  game does. A Stinger gunner shows one head (five were drawn inside each other).
+- `models --only person` writes the people alone.
+
 ## 0.11.1
 
 - `models`: scale keys scale a node on top of its base scale (as position keys move it from its base position), along

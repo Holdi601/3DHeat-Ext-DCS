@@ -59,6 +59,8 @@ SKIP_MATERIAL = re.compile(r"bano|additive|self_illum|lines|fake_|flame|smoke|ha
 SKIP_MATERIAL_NAME = re.compile(r"wisp|vapou?r|condensat|skeleton", re.I)
 SKIP_NAME = re.compile(r"flame|fire|smoke|blur|outline|shadow|pilot|_dmg|damage|oblomok|lamp|light|halo|glow|"
                        r"muzzle|tracer|collision|bound|chute", re.I)
+#: The same for a person, whose own meshes may be named `pilot`, `parachute` or `helmet_light`.
+SKIP_PERSON = re.compile(r"flame|fire|smoke|blur|outline|shadow|oblomok|halo|glow|muzzle|tracer|collision|bound", re.I)
 GEAR_NAME = re.compile(r"wheel|koleso|track|gusen|katok|kolesa|tire|tyre", re.I)
 NOT_GEAR = re.compile(r"above|over|cover|fender|guard|mudflap|box", re.I)
 
@@ -380,10 +382,34 @@ def lod_steps(e: edm.Edm) -> list[float]:
     return sorted(out)
 
 
+def skinned(e: edm.Edm, m: edm.Mesh, world: list[np.ndarray]) -> np.ndarray | None:
+    """A skinned mesh's vertices moved by its bones (at the arguments `world` was made with); None where it names no
+    bones or carries no weights. The first of a skin's nodes is the mesh's own, the bone numbers count from the
+    second. At rest this gives the file's own positions back."""
+    vf = m.material.vertex_format if m.material is not None else []
+    off = int(sum(vf[:21]))  # the weights are the vertex format's item 21; the four bone numbers are the bytes of w
+    if len(vf) < 22 or vf[21] < 1 or len(m.bones) < 2 or m.positions.shape[1] < off + vf[21]:
+        return None
+    if any(not 0 <= b < len(e.nodes) for b in m.bones):
+        return None
+    k = min(int(vf[21]), 4)
+    idx = np.ascontiguousarray(m.positions[:, 3]).astype("<f4").view(np.uint8).reshape(-1, 4)[:, :k]
+    wt = m.positions[:, off:off + k].astype(np.float64)
+    total = wt.sum(1, keepdims=True)
+    if (total < 1e-6).any():
+        return None
+    eye = np.eye(4)
+    mats = np.array([world[b] @ (e.nodes[b].bind if e.nodes[b].bind is not None else eye) for b in m.bones[1:]])
+    p = np.c_[m.positions[:, :3].astype(np.float64), np.ones(len(m.positions))]
+    q = np.einsum("vkij,vj->vki", mats[np.minimum(idx, len(mats) - 1)], p)
+    return ((q * wt[:, :, None]).sum(1) / total)[:, :3]
+
+
 def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0, pose: dict | None = None) -> dict:
     """The model at rest as {part: (verts, faces)} plus `pivots` and `dm`, in the figure frame, as the game draws it
     from `dist` metres (which child of each level-of-detail node shows). An aircraft's retractable landing gear is
     the `gear` part, posed down, with its pivot in `pivots["gear"]`."""
+    skip_name = SKIP_PERSON if domain == "person" else SKIP_NAME
     args: dict = dict(pose or {})  # `pose`: arguments a unit is drawn at other than 0 (the ejected pilot's canopy open)
     world = world_matrices(e, args)
     heli = domain == "air" and cls.startswith("heli")
@@ -441,10 +467,14 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0, pose: di
                 continue
         if m.material is not None and SKIP_MATERIAL_NAME.search(m.material.name or ""):
             continue
-        if SKIP_NAME.search(m.name or ""):
+        if skip_name.search(m.name or ""):
             continue
         if m.type == "model::SkinNode" and m.bones:
             bones = [b for b in m.bones if 0 <= b < len(e.nodes)]
+            own = bones[0] if bones else -1
+            if own >= 0 and not vis[own] and m.name and e.nodes[own].name == m.name:
+                # The mesh's own node hidden at rest: the Stinger gunner's other heads (one of five shows).
+                continue
             if bones and not vis[bones].any():
                 # A skinned mesh all of whose bones the game hides at rest (a visibility switch above them is off at
                 # its argument's rest value): the F-100D's deployed drag chute and its wheel chocks.
@@ -453,6 +483,9 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0, pose: di
         tri = m.indices[: len(m.indices) - len(m.indices) % 3].reshape(-1, 3)
         if m.type == "model::SkinNode":
             vnode = np.full(len(pos), -1, np.int64)
+            if args:  # at rest the file's positions are already where the bones put them
+                moved = skinned(e, m, world)
+                pos = moved if moved is not None else pos
         elif len(m.parents) > 1:
             # A render node split over several nodes: each vertex's fourth component picks its node.
             table = np.array([p[0] for p in m.parents], np.int64)
@@ -492,7 +525,7 @@ def assemble(e: edm.Edm, domain: str, cls: str = "", dist: float = 0.0, pose: di
         nface += len(tri)
         tnode = vnode[tri[:, 0]]
         for node in np.unique(tnode):
-            if node >= 0 and SKIP_NAME.search(e.nodes[node].name or ""):
+            if node >= 0 and skip_name.search(e.nodes[node].name or ""):
                 continue
             root = int(lg["root"][node]) if lg is not None and node >= 0 else -1
             if root >= 0 and part_of(int(node), m.name) == "hull":
@@ -686,6 +719,8 @@ def resolve(shape: str, index: dict[str, Path]) -> Path | None:
 #: A coarser level is taken from the game only with at least this many triangles (fewer: a generic stand-in box, as
 #: the `ld_tec` many vehicles end their chain with); the pack makes one by simplifying where the game has none.
 FAR_MIN = 600
+#: An ejected crew's full level at most (the F-104G's seat has 624,098 triangles).
+CREW_MAX = 40000
 #: The far level (lod2, drawn for every distant unit, thousands at once): at most this many triangles.
 FAR_MAX = 8000
 #: The coarse level (lod1) the pack makes where the game's next level is far too coarse or missing: triangles.
@@ -846,6 +881,7 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
     """Writes the pack; returns counts and the files skipped. `only`: these type names; `what`: units of these
     domains or classes ("air", "heli", "static"); `force`: rewrites models that are up to date too; `textures`:
     with base-colour textures and material colours (`textures.py`), else geometry only."""
+    from . import people
     from . import textures as tx
 
     t0 = time.monotonic()
@@ -873,6 +909,11 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
             files = chain(it["id"], index)
         if not files and it.get("core"):
             files = shape_by_name(it["id"], index)
+        if len(files) == 1 and it.get("domain") == "person":
+            # A soldier whose coarser levels lie beside his model with no `.lods` naming them (soldier_ru_02).
+            stem = files[0][0].stem.lower()
+            files = [(files[0][0], 100.0), *((index[f"{stem}_lod{k}"], d) for k, d in ((1, 500.0), (2, 1000.0))
+                                             if f"{stem}_lod{k}" in index)]
         if not files:
             stats["nomodel"] += 1
             continue
@@ -882,6 +923,8 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
         first, rest = units[0], units[1:]
         files = chains[path]
         mark = f"|tex{tx.TEXTURES_VERSION}" if textures else ""
+        mark += "|rig1" if first.get("domain") == "person" else ""  # people written before had no joints
+        mark += f"|pose{sorted(first['pose'].items())}" if first.get("pose") else ""
         fp = hashlib.sha1(("|".join(fingerprint(p) for p, _ in files) + mark).encode()).hexdigest()[:16]
         if not force and pack.fresh(first["id"], fp):
             stats["fresh"] += 1
@@ -904,6 +947,8 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
                                  COARSE.get(domain, COARSE["ground"]))
             if not picked:
                 raise ValueError("no geometry")
+            if first.get("class") == "aircrew" and picked[0][1] is None and tris(picked[0][0][2]["parts"]) > CREW_MAX:
+                picked[0] = (picked[0][0], CREW_MAX)  # an ejection seat of 600,000 triangles, seen from afar
             e, got = picked[0][0][1], picked[0][0][2]
             stopped = "; ".join(sorted({lv[1].stopped for lv, _t in picked if lv[1].stopped}))
             if stopped:
@@ -932,12 +977,18 @@ def build(dcs: Path, extra: list[Path], out: Path, items: list[dict], game_build
                         "(their materials keep their colour)")
             names = {u.get("key") or "" for u in units} | {u.get("name") or "" for u in units}
             entry["names"] = sorted(n for n in names if n and norm_key(n) != norm_key(entry["name"]))
+            entry.pop("rig", None)
+            if dom == "person":
+                joints = people.rig_of(e, path.name, first.get("class") or "", first.get("pose"))
+                if joints:
+                    entry["rig"] = joints
             stats["written"] += 1
             if stats["written"] % 20 == 0:
                 pack.save()  # an interrupted run keeps what it wrote
         except (edm.EdmError, ValueError, IndexError, OSError) as exc:
             stats["failed"] += 1
             log(f"   FAILED {first['id']} ({path.name}): {exc}")
+    people.moving_as(pack.index["units"])
     pack.save()
     stats["seconds"] = round(time.monotonic() - t0)
     stats["bytes"] = sum((out / e["file"]).stat().st_size for e in pack.index["units"].values()

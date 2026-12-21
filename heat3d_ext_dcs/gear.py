@@ -156,6 +156,7 @@ _CORE_RX = re.compile(r'cnt_unit\(\s*units\.(\w+)\.\w+\s*,\s*"([^"]+)"')
 CORE_CLASSES = (
     (r"kuznecow|vinson|stennis|cvn|lha|tarawa", "sea", "carrier"), (r"kilo|\bsom\b|submarine", "sea", "submarine"),
     (r"bus|car\b|cargo ship|dry-cargo|tanker|zwezdny|elnya|handy|seawise|barge", None, None),
+    (r"igla(-s)? (manpad|comm)|soldier stinger|stinger comm|igla manpad", "person", "manpads"),
     (r"soldier|infantry|paratrooper|technician|jtac", "person", "infantry"),
     (r"\bmi-24|\bmi-28|\bka-50|\bka-52|\bah-", "air", "heli-attack"),
     (r"\be-3|\be-2|\ba-50|kj-2000", "air", "awacs"), (r"kc-|il-78|kc1", "air", "tanker"),
@@ -184,11 +185,19 @@ CORE_SHAPES = {
     "SA-11 Buk CC 9S470M1": "9s470m1", "5p73 s-125 ln": "5p73_launch", "Patriot cp": "patriot-kp",
     "Patriot ln": "patriot-pu", "Patriot str": "patriot-rls", "Patriot AMG": "patriot-ag", "Uragan_BM-27": "uragan_9k57",
     "Cobra": "otokar_cobra", "Paratrooper AKS-74": "infantry_typed_aks-74", "Paratrooper RPG-16": "infantry_typed_rpg-16",
-    "Infantry AK": "soldier_ak", "RQ-1A Predator": "predator", "LAZ Bus": "laz-695", "LiAZ Bus": "liaz-677",
+    "RQ-1A Predator": "predator", "LAZ Bus": "laz-695", "LiAZ Bus": "liaz-677",
     "Tor 9A331": "9a331", "Osa 9A33 ln": "9a33", "Strela-10M3": "9k35m3", "Grad-URAL": "bm-21-40",
     "Dog Ear radar": "sborka", "Hawk ln": "hawk-pu", "Hawk sr": "hawk-rls", "Hawk tr": "hawk-r", "IKARUS Bus": "ikarus",
     "VAZ Car": "vaz", "Tornado GR4": "tornado", "2B11 mortar": "2b11", "ZiL-131 APA-80": "zil_apa-80",
     "p-19 s-125 sr": "zil_p19_radar",
+    # People. The game's soldiers of today (`soldier_ru_00`...) carry a skeleton, the older ones (`soldier_m4`) one
+    # whole figure per pose.
+    "Infantry AK": "soldier_ru_00", "Infantry AK ver2": "soldier_ru_01", "Infantry AK ver3": "soldier_ru_02",
+    "Infantry AK Ins": "soldier_ins_00", "Soldier M4 GRG": "soldier_ge_00", "Soldier AK": "soldier_ak",
+    "SA-18 Igla manpad": "sa18_manpad2", "SA-18 Igla comm": "sa18_com2", "SA-18 Igla-S manpad": "soldier_ru_03",
+    "SA-18 Igla-S comm": "sa18_com1", "Igla manpad INS": "soldier_ins_03", "Stinger comm": "stinger_com",
+    "Stinger comm dsr": "stinger_com2", "JTAC": "stinger_com2", "soldier_wwii_us": "soldier_wwii_us_01",
+    "soldier_mauser98": "soldier_wwii_de_01",
 }
 
 
@@ -301,19 +310,49 @@ def weapon_units(dcs: Path, extra: list[Path], have: set[str]) -> list[dict]:
 
 
 #: The ejected pilot under his canopy (`Bazar/World/Shapes/pilot_parashut`): recordings name him `Pilot` (3DHeat asks
-#: a DCS recording's `Pilot` of this id) or, from the F-16C, `PILOT_F16`.
+#: a DCS recording's `Pilot` of this id) or, where the install has no pilot of its own for the F-16C, `PILOT_F16`.
 EJECTED_PILOT = "pilot_parashut"
+#: Soldiers the countries' lists leave out (add-on units), by type name: added where the install has their model.
+MORE_PEOPLE = {"soldier_wwii_us": "soldier_wwii_us_01"}
+#: The crew a recording names by their model after they left an aircraft (`PILOT_F86`, `F-15E_PILOTF`, `F-4E_WSO`),
+#: under the canopy or in the ejection seat. Left out: the canopies alone, the crews that only sit in a cockpit, the
+#: old low-detail ones (`pilot+k36`).
+_CREW = re.compile(r"(^|[_+-])pilot|_wso$", re.I)
+_NO_CREW = re.compile(r"collision|_lod\d*$|x-ray|canopy|_d$|_p_\d$|destr|parachute|^pilot$|^pilot\+|^c130|^chap_|_ah64|_uh1",
+                      re.I)
 
 
-def pilot_units(dcs: Path, have: set[str]) -> list[dict]:
-    """The ejected pilot as a pack unit (domain `person`, class `parachutist`), where the install has his model."""
-    if EJECTED_PILOT in have or not (dcs / "Bazar" / "World" / "Shapes" / f"{EJECTED_PILOT}.edm").is_file():
-        return []
-    return [{"id": EJECTED_PILOT, "kind": "vehicle", "name": "Ejected pilot", "short": "", "class": "parachutist",
-             "domain": "person", "nation": "", "key": "Ejected pilot", "shape": EJECTED_PILOT, "weapons": [],
-             "attributes": [], "numbers": {}, "core": True, "aliases": ["PILOT_F16"],
-             # Argument 0 plays his descent: the canopy opens by 0.13, is whole to 0.48, folds on landing.
-             "pose": {0: 0.3}}]
+def people_units(dcs: Path, extra: list[Path], have: set[str]) -> list[dict]:
+    """People no unit list names, where the install has their model: the ejected pilot (class `parachutist`), the
+    soldiers of `MORE_PEOPLE`, and every aircraft's crew by their model's name (class `aircrew`), hanging under
+    their open canopies or strapped into their ejection seats."""
+    from .models import roots_of, shape_index
+
+    index = shape_index(roots_of(dcs, extra))
+    out: list[dict] = []
+
+    def person(uid: str, name: str, cls: str, shape: str, **more) -> None:
+        out.append({"id": uid, "kind": "vehicle", "name": name, "short": "", "class": cls, "domain": "person",
+                    "nation": "", "key": name, "shape": shape, "weapons": [], "attributes": [], "numbers": {},
+                    "core": True, **more})
+
+    if EJECTED_PILOT not in have and EJECTED_PILOT in index:
+        # Argument 0 plays his descent: the canopy opens by 0.13, is whole to 0.48, folds on landing.
+        person(EJECTED_PILOT, "Ejected pilot", "parachutist", EJECTED_PILOT, pose={0: 0.3},
+               aliases=[] if "pilot_f16" in index or "pilot_f16.lods" in index else ["PILOT_F16"])
+    for uid, shape in MORE_PEOPLE.items():
+        if uid not in have and shape in index:
+            person(uid, uid, "infantry", shape)
+    for key in sorted(index):
+        shape = re.sub(r"(_lod0)?(\.lods)?$", "", key)
+        if shape == EJECTED_PILOT or not _CREW.search(shape) or _NO_CREW.search(shape) or shape in have:
+            continue
+        if any(u["shape"] == shape for u in out):
+            continue
+        # Argument 3 plays a crew member's descent (canopy whole from about 0.1 to 0.93); one in his ejection seat
+        # has not opened it yet.
+        person(shape.upper(), shape, "aircrew", shape, **({} if "seat" in shape.lower() else {"pose": {3: 0.3}}))
+    return out
 
 
 def fill_shapes(dcs: Path, extra: list[Path], items: list[dict]) -> None:
@@ -396,7 +435,7 @@ def cmd_models(args) -> int:
     fill_shapes(dcs, extra, items)
     if not args.no_weapons:
         items += weapon_units(dcs, extra, {it["id"] for it in items})
-    items += pilot_units(dcs, {it["id"] for it in items})
+    items += people_units(dcs, extra, {it["id"] for it in items})
     only = {u.strip() for u in args.units.split(",")} if args.units else None
     what = {w.strip().lower() for w in args.only.split(",") if w.strip()} if args.only else None
     stats = models.build(dcs, extra, out, items, game_build(dcs), source(), only=only,

@@ -100,12 +100,44 @@ def tris(parts: dict) -> int:
 GEAR_SHARE = 0.12
 
 
+#: A person's triangles that reach higher than this over his lowest point (m) are his parachute and its lines.
+OVERHEAD = 2.5
+
+
+def _canopy_apart(parts: dict, budget: int) -> tuple[dict, dict]:
+    """A person's parts and his parachute with its lines apart (kept whole where it takes no more than half of the
+    `budget`): thin lines are the first thing simplifying drops, and the canopy then hangs in the air alone."""
+    if "hull" not in parts:
+        return parts, {}
+    v, f = parts["hull"]
+    f = faces_of(f)
+    high = (v[f[:, :3], 1] > float(v[:, 1].min()) + OVERHEAD).any(1)
+    n = int(high.sum())
+    if not n or n > budget // 2 or n == len(f):
+        return parts, {}
+
+    def of(sel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        used, inv = np.unique(f[sel, :3], return_inverse=True)
+        return v[used], np.c_[inv.reshape(-1, 3), f[sel, 3:]]
+
+    return {**parts, "hull": of(~high)}, {"hull": of(high)}
+
+
 def simplify(parts: dict, budget: int, domain: str = "") -> dict:
     """Quadric simplification of the parts to `budget` triangles in all; the gun and rotor keep more of theirs, an
-    aircraft's landing gear (`domain` air or heli) at most `GEAR_SHARE` of them."""
+    aircraft's landing gear (`domain` air or heli) at most `GEAR_SHARE` of them, a parachutist's canopy and lines
+    stay whole."""
     total = tris(parts)
     if total <= budget:
         return parts
+    if domain == "person":
+        body, chute = _canopy_apart(parts, budget)
+        if chute:
+            got = simplify(body, budget - tris(chute), "")
+            (v, f), (cv, cf) = got["hull"], chute["hull"]
+            cf = np.asarray(cf).copy()
+            cf[:, :3] += len(v)
+            return {**got, "hull": (np.concatenate([v, cv]), np.concatenate([f, cf]))}
     import fast_simplification
 
     weight = {"gun": 3.0, "turret": 1.5, "rotor": 2.0}

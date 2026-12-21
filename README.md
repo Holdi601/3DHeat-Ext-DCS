@@ -168,6 +168,14 @@ writes a model pack the viewer draws in place of its figures:
 - the weapons (missiles, rockets, bombs, drop tanks) as units of domain
   `missile` under the type names recordings give them (`AIM_120C`, `Mk-82`),
   `--no-weapons` to leave them out;
+- people (domain `person`): the infantry with their weapons, the shoulder-launched
+  missile crews (`manpads`) and the ejected crews (`aircrew`, named by their model
+  as recordings do), with their joints (`rig` format 1: `points` in metres in the
+  model's frame, `armed`) read from the soldier's skeleton, so 3DHeat makes them
+  walk, crouch, lie and aim. A soldier the game shows in one fixed pose (kneeling,
+  or beside a launcher on the ground) has no joints; `movingAs` names the soldier
+  of the pack drawn in its place while it moves. The deck crew of the carriers is
+  kept packed by the game and left out;
 - static objects (buildings, barriers, containers, cargo, FARP pieces,
   markers...) with `kind` and `type` `static`, so the viewer can tell them
   from units;
@@ -213,7 +221,7 @@ writes a model pack the viewer draws in place of its figures:
 Units that share a model share one file (the others are its aliases). A run
 skips models that have not changed since the last one; `--force` rewrites
 them, `--only` limits a run to some domains or classes (`air`, `heli`,
-`ground`, `sea`, `static`, `mbt`...). A file that is not an
+`ground`, `sea`, `person`, `static`, `mbt`...). A file that is not an
 EDM model this reader opens is skipped and listed at the end, and packed
 databases (`*.edce`) are never opened, so units defined only there have no
 model. The pack stays on your machine.

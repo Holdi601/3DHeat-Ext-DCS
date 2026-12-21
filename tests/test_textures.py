@@ -83,6 +83,10 @@ class _Index:
             return None
         return _Mem(data)
 
+    def all_modules(self):
+        """A texture not found is looked for once more in every module's (here: ones only they have)."""
+        self.images.update(getattr(self, "elsewhere", {}))
+
 
 class _Mem:
     def __init__(self, data: bytes):
@@ -128,6 +132,15 @@ def test_looks_from_materials():
     assert mats[mat_of[net]]["alphaMode"] == "MASK" and mats[mat_of[glass]]["alphaMode"] == "BLEND"
     assert "baseColorTexture" not in mats[mat_of[gone]]["pbrMetallicRoughness"]
     assert mats[mat_of[glass]]["extras"] == {"kind": "glass"}
+
+
+def test_a_texture_of_another_module_is_found():
+    """The WWII soldiers' uniforms lie in the weapon pack's textures, not in their own module's."""
+    index = _Index({})
+    index.elsewhere = {"soldier_wwii_us": _png((110, 100, 80, 255))}
+    lk = textures.Looks(index, None)
+    k = lk.look(_mat("Uniform", diffuse="soldier_wwii_us"))
+    assert lk.looks[k].colour[:3] == (110, 100, 80) and not lk.missing
 
 
 def test_assemble_gives_each_face_its_corners():

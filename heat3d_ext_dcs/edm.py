@@ -227,6 +227,8 @@ class Node:
     parent: int = -1
     #: The node's rest transform (4x4, column vectors) when it has one.
     matrix: np.ndarray | None = None
+    #: A bone's inverse bind matrix: from the skinned mesh's frame to the bone's own.
+    bind: np.ndarray | None = None
     #: ArgAnimationNode: base pose and per-argument keys.
     base: dict | None = None
     pos: list = field(default_factory=list)  # [(arg, [(frame, (x, y, z))])]
@@ -283,7 +285,7 @@ def read_node(r: Reader, t: str) -> Node:
     elif t == "model::Bone":
         _node_base(r, n)
         n.matrix = r.matrix()
-        r.matrix()
+        n.bind = r.matrix()
     elif t in ("model::ArgAnimationNode", "model::ArgRotationNode", "model::ArgPositionNode", "model::ArgScaleNode"):
         _node_base(r, n)
         _anim_base(r, n)
@@ -292,7 +294,7 @@ def read_node(r: Reader, t: str) -> Node:
         _node_base(r, n)
         _anim_base(r, n)
         _anim_keys(r, n)
-        r.matrix()
+        n.bind = r.matrix()
     elif t == "model::ArgVisibilityNode":
         _node_base(r, n)
         n.vis = [(r.u32(), [(r.f64(), r.f64()) for _ in range(r.u32())]) for _ in range(r.u32())]

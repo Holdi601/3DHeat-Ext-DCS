@@ -102,6 +102,7 @@ class TextureIndex:
         self.dcs = Path(dcs)
         self.by_name: dict[str, list] = {}
         self._modules: set[str] = set()
+        self._all = False
         for b in (self.dcs / "Bazar" / "World" / "textures", self.dcs / "Bazar" / "Textures"):
             if b.is_dir():
                 _index_dir(b, self.by_name, "")
@@ -138,7 +139,10 @@ class TextureIndex:
         return got[0][1]
 
     def all_modules(self) -> None:
-        """Indexes the textures of every module (for a model found outside any module's own search)."""
+        """Indexes the textures of every module, once (for a texture found neither in the model's own nor the game's)."""
+        if self._all:
+            return
+        self._all = True
         for base in self._bases:
             if not base.is_dir():
                 continue
@@ -384,6 +388,11 @@ class Looks:
             src = self.livery.files.get(_stem(name))
         if src is None and self.index is not None:
             src = self.index.find(name, self.module)
+            if src is None:
+                # The game mounts every module's textures in one place: a soldier of the WWII units finds his uniform
+                # in the weapon pack's.
+                self.index.all_modules()
+                src = self.index.find(name, self.module)
         return src
 
     def _map(self, name: str, from_livery: bool, kind: str) -> str:

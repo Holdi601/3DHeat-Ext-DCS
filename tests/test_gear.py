@@ -118,16 +118,36 @@ def test_weapons_as_pack_units_by_their_recorded_names(tmp_path):
     assert all(u["core"] and u["kind"] == "vehicle" for u in got.values())
 
 
-def test_the_ejected_pilot_as_a_pack_unit(tmp_path):
-    """The ejected pilot under his canopy: a person (parachutist) unit of the install's model, the F-16C's recorded
-    name as an alias; none where the install lacks the model or the list has him already."""
-    from heat3d_ext_dcs.gear import pilot_units
+def test_people_no_unit_list_names(tmp_path):
+    """The ejected pilot, a soldier of an add-on, and an aircraft's crew by their model's name; no canopies alone, no
+    coarser levels, nothing the list has already."""
+    from heat3d_ext_dcs.gear import people_units
 
-    assert pilot_units(tmp_path, set()) == []
+    assert people_units(tmp_path, [], set()) == []
     shapes = tmp_path / "Bazar" / "World" / "Shapes"
     shapes.mkdir(parents=True)
     (shapes / "pilot_parashut.edm").write_bytes(b"EDM")
-    (u,) = pilot_units(tmp_path, set())
-    assert (u["id"], u["shape"], u["domain"], u["class"], u["aliases"]) == (
-        "pilot_parashut", "pilot_parashut", "person", "parachutist", ["PILOT_F16"])
-    assert pilot_units(tmp_path, {"pilot_parashut"}) == []
+    (u,) = people_units(tmp_path, [], set())
+    assert (u["id"], u["shape"], u["domain"], u["class"], u["aliases"], u["pose"]) == (
+        "pilot_parashut", "pilot_parashut", "person", "parachutist", ["PILOT_F16"], {0: 0.3})
+    assert people_units(tmp_path, [], {"pilot_parashut"}) == []
+    for f in ("pilot_f16.edm", "pilot_f16_lod1.edm", "pilot_f16_seat.lods", "pilot_f86_parachute.edm", "F-4E_WSO.edm",
+              "f-4e_pilotcanopy.edm", "soldier_wwii_us_01.edm"):
+        (shapes / f).write_bytes(b"EDM")
+    got = {u["id"]: u for u in people_units(tmp_path, [], set())}
+    assert set(got) == {"pilot_parashut", "PILOT_F16", "PILOT_F16_SEAT", "F-4E_WSO", "soldier_wwii_us"}
+    assert got["pilot_parashut"]["aliases"] == []  # the F-16C's pilot has his own model
+    assert got["PILOT_F16"]["class"] == "aircrew" and got["soldier_wwii_us"]["class"] == "infantry"
+    assert got["PILOT_F16"]["pose"] == {3: 0.3} and "pose" not in got["PILOT_F16_SEAT"]  # canopy open; not in a seat
+
+
+def test_soldiers_of_the_core_lists():
+    """Each infantry type names the model the game draws it with, and is a person (the shoulder-launched missiles'
+    crews too, not ground vehicles)."""
+    from heat3d_ext_dcs.gear import CORE_SHAPES, core_class
+
+    assert CORE_SHAPES["Infantry AK"] == "soldier_ru_00"  # once drawn with the old kneeling `soldier_ak`
+    for uid, cls in (("Infantry AK ver2", "infantry"), ("JTAC", "infantry"), ("SA-18 Igla-S manpad", "manpads"),
+                     ("Stinger comm dsr", "manpads"), ("Igla manpad INS", "manpads"), ("Soldier stinger", "manpads")):
+        assert core_class(uid, "ground", "car") == ("person", cls)
+    assert core_class("M1097 Avenger", "ground", "car")[0] == "ground"
