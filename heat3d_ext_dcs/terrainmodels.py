@@ -154,8 +154,15 @@ def _properties(b: bytes, o: int) -> tuple[dict, int]:
 
 
 def read_ref(path: str | Path, names: set[str] | None = None, geometry: bool = True) -> list[Record]:
-    """Every record of a `.ref` (those of `names` only, when given), with its level's triangles (`geometry`)."""
-    b = Path(path).read_bytes()
+    """Every record of a `.ref` (those of `names` only, when given), with its level's triangles (`geometry`; without,
+    only the file's index is read and each level's counts are given as zero arrays of their sizes)."""
+    with open(path, "rb") as f:
+        b = f.read(0x40)
+        if len(b) >= 0x10 and not geometry:
+            (index,) = struct.unpack_from("<Q", b, 8)
+            b += f.read(max(0, int(index) - len(b)))
+        else:
+            b += f.read()
     index = _header(b, REF_TYPE)
     head = b[:index]
     data = memoryview(b)[index:]
