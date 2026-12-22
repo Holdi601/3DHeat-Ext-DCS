@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
 - `recorder`: a read-only flight recorder for DCS World (Saved Games: `Scripts\Hooks`, one line in `Export.lua`, and
   with `--deep` a marked block in `Config\autoexec.cfg`). It records every unit, weapon, shell, flare and chaff with its
@@ -11,6 +11,9 @@
   writes its cost). `recorder convert|watch` turn each mission into one `.3dheat` (the viewer's Tacview table with
   every value as columns, `props`, `events`, `raw`, `match`). `install`, `remove` (undoes every change), `status`,
   `config`, `inventory`; window tasks. See [Flight recorder](docs/recorder.md).
+- The recorder runs beside Tacview and every other export script and hook: its `Export.lua` line only adds itself
+  and calls the ones before it every frame; `install`/`remove` change `Export.lua` and `autoexec.cfg` byte for byte.
+  The `autoexec.cfg` block (`--deep`) is command line only and off by default; the window never sets it.
 - `pyarrow` is a dependency (the recorder's tables).
 
 ## 0.12.0

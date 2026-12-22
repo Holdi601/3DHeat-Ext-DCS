@@ -206,12 +206,8 @@ def _rate_choices() -> list[tuple[str, str]]:
 TASKS = [
     Task("rec-install", "Set up the DCS flight recorder",
          [Input("rate", "How often it records", "choice", default="auto", choices=_rate_choices(),
-                hint="As fast as DCS allows: it measures its own cost and slows down by itself if DCS would."),
-          Input("deep", "Every unit's health, fuel, ammo, targets and tasks", "choice", default="yes",
-                choices=[("yes", "Yes (single-player and your own server; adds a few lines to autoexec.cfg)"),
-                         ("no", "No (positions and your own aircraft only)")])],
-         lambda v, levels: [TOOL, "recorder", "install", "--rate", v.get("rate") or "auto",
-                            *(["--deep"] if (v.get("deep") or "yes") == "yes" else [])],
+                hint="As fast as DCS allows: it measures its own cost and slows down by itself if DCS would.")],
+         lambda v, levels: [TOOL, "recorder", "install", "--rate", v.get("rate") or "auto"],
          help="puts the recorder into your Saved Games DCS folder. It only reads; it changes nothing in a mission. "
               "Start DCS after this.", kind="quick", action="Set up"),
     Task("rec-watch", "Record DCS missions",

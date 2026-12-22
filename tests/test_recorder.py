@@ -305,3 +305,12 @@ def test_remove_gives_back_a_file_without_a_last_line_end(tmp_path, monkeypatch)
     recorder.remove(sg)
     assert exp.read_bytes() == TACVIEW_LINE.encode()
     assert ac.read_bytes() == b"a = 1\r\nb = 2"
+
+
+def test_the_window_never_turns_on_the_autoexec_block():
+    from heat3d_ext_dcs.standalone_spec import TASKS
+
+    for task in TASKS:
+        assert all(i.key != "deep" for i in task.inputs), task.id
+        for rate in ("auto", "max", ""):
+            assert "--deep" not in task.argv({"rate": rate, "out": "x", "deep": "yes"}, Path("x")), task.id

@@ -22,7 +22,8 @@ your own aircraft and what the server allows to export.
 In the tool's window: **Set up the DCS flight recorder**, then start DCS. Or on the command line:
 
 ```
-heat3d-dcs-maps recorder install --deep      # into every Saved Games\DCS* folder
+heat3d-dcs-maps recorder install             # into every Saved Games\DCS* folder
+heat3d-dcs-maps recorder install --deep      # also every unit's full state (see below)
 heat3d-dcs-maps recorder status
 heat3d-dcs-maps recorder remove              # takes everything out again; recordings stay
 ```
@@ -35,7 +36,7 @@ heat3d-dcs-maps recorder remove              # takes everything out again; recor
 | `Scripts\Hooks\heat3d-recorder.lua` | loads it when DCS starts |
 | `Scripts\Export.lua` | one line at the end loads its export part; other tools' lines (Tacview, SRS ...) keep working |
 | `3DHeat\recorder.lua` | the rates |
-| `Config\autoexec.cfg` | only with `--deep`: a marked block that lets the hook reach the mission scripting state |
+| `Config\autoexec.cfg` | only with `--deep` (command line only, off by default; the window never sets it): a marked block that lets the hook reach the mission scripting state |
 
 The first time a shared file is changed, a copy of it as it was stays beside it (`.heat3d-backup`). `remove`
 deletes the recorder's files and cuts its line and block out again.
