@@ -47,7 +47,7 @@ A region of the same synthetic theatre, by DCS metres:
 | `--cell M` | `0` | thin the mesh: every vertex within *M* metres becomes one (0: the game's own triangles) |
 | `--seabed` | off | keep the sea floor as ground (by default it is left out) |
 | `--no-water` | off | leave out the flat sea |
-| `--objects` | `models` | the scene's placed objects: `models` draws houses, hangars, bridges, fences, poles, wires, trees and bushes as the theatre's own models in their levels of detail ([The level files](output.md#objects)); `boxes` draws the buildings as plain boxes (the look before 0.13.0); `none` leaves them out |
+| `--objects` | `models` | the scene's placed objects: `models` draws houses, hangars, bridges, fences, poles, wires, trees and bushes as the theatre's own models in their levels of detail ([The level files](output.md#objects)); `boxes` draws the buildings as plain boxes (the look before 0.14.0); `none` leaves them out |
 | `--no-trees` | off | with `--objects models`: leave out the trees and bushes (most of a theatre's placements) |
 | `--no-buildings` | off | the same as `--objects none` |
 | `--force` | off | export a very large map whole at full detail |

@@ -117,7 +117,7 @@ airfield, tower, other), other objects grey.
 A building whose model the files do not hold is still drawn as a box (`structure:<Level>`): its model's bounding box
 from the scene, turned to its heading and standing where the game puts it, from up to 3 m below its origin to its
 top. `--objects boxes` draws every building that way (houses, flats, sheds, hangars, factories, towers, terminals,
-told by name and size; other objects are left out), as levels before 0.13.0 did. `<name>.json` lists the buildings
+told by name and size; other objects are left out), as levels before 0.14.0 did. `<name>.json` lists the buildings
 either way (`buildings.rows`: x, z, base, height, half lengths, heading, kind) for the viewer's hybrid backdrop,
 which draws them in the game's towns instead of the mapped buildings, and under `objects` the kinds, the placements
 drawn per family, where the ranges came from and the models placed without a shape in the files.
