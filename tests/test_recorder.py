@@ -222,7 +222,11 @@ def test_the_governor_lowers_a_rate_that_costs_too_much(tmp_path, monkeypatch):
     d.stop()
     text = next((sg / "3DHeat" / "recordings").glob("*-export.h3r")).read_text(encoding="utf-8")
     rates = [json.loads(ln)["d"] for ln in text.splitlines() if ln.startswith('{"k":"rate"')]
-    assert rates and all(r["why"] == "over budget" for r in rates)
+    # A window that measured nothing (a coarse clock on a slow machine) may give a rate back: that is the governor
+    # working too, so only the lowering is asserted. A rate of 0 is every frame, so 0 -> 30 Hz lowers it.
+    down = [r for r in rates if r["why"] == "over budget"]
+    assert down and all(r["from"] == 0 or r["to"] < r["from"] for r in down)  # 0 = every frame
+    assert all(r["why"] in ("over budget", "under budget") for r in rates)
     assert all(r["to"] >= 1 for r in rates)
 
 
