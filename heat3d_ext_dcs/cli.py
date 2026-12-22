@@ -4,6 +4,7 @@ heat3d-dcs-maps level <theatre> -o <out> one theatre's ground and sea as a 3DHea
 heat3d-dcs-maps towns <theatre>          its place names, with DCS coordinates
 heat3d-dcs-maps fit <recording>          a theatre's projection from a flight that recorded x, z, lat and lon
 heat3d-dcs-maps ranges -o <ranges.json>  weapon and sensor ranges from your own install, for the match replay
+heat3d-dcs-maps recorder install|remove|status|config|convert|watch|inventory   the flight recorder (read-only)
 
 `level` writes `<out>/<name>.glb` and `<name>.json` beside it (what was read,
 the projection, the bounds, the towns and how many sit on land).
@@ -482,6 +483,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="the levels folder: writes <theatre>.layouts.json there, and beside each level of it found below")
     p.add_argument("--dcs", help="the DCS World folder")
     p.set_defaults(run=cmd_layouts)
+
+    from . import reccli
+
+    reccli.add(sub)
 
     args = ap.parse_args(argv)
     return args.run(args)

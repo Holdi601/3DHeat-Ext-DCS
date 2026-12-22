@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `recorder`: a read-only flight recorder for DCS World (Saved Games: `Scripts\Hooks`, one line in `Export.lua`, and
+  with `--deep` a marked block in `Config\autoexec.cfg`). It records every unit, weapon, shell, flare and chaff with its
+  place for its whole life, the own aircraft every frame with every `LoGet*` table, cockpit arguments and display texts,
+  every callback and world event, and in single-player and on the user's own server every unit's whole state (every
+  `get`/`is`/`has` function of its class, found at run time: life, fuel, ammunition, sensors, detected targets, tasks,
+  draw arguments). Rates per part (`3DHeat\recorder.lua`, presets, `auto` keeps the recorder under 1 ms a frame and
+  writes its cost). `recorder convert|watch` turn each mission into one `.3dheat` (the viewer's Tacview table with
+  every value as columns, `props`, `events`, `raw`, `match`). `install`, `remove` (undoes every change), `status`,
+  `config`, `inventory`; window tasks. See [Flight recorder](docs/recorder.md).
+- `pyarrow` is a dependency (the recorder's tables).
+
 ## 0.12.0
 
 - `models`: soldiers get their joints (`rig` format 1 in the pack's index: hips, knees, ankles, shoulders, elbows,

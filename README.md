@@ -25,6 +25,13 @@ other tools.
 
 The levels it writes stay on your machine.
 
+## The flight recorder
+
+The same tool also records your DCS missions, read-only, with more than a Tacview recording holds: every unit's
+place for its whole life, every event, your aircraft every frame with every cockpit value, and in single-player and
+on your own server every unit's health, fuel, ammunition, sensors, targets and tasks. Each mission becomes one
+`.3dheat` file. `heat3d-dcs-maps recorder install --deep`, then fly; see [Flight recorder](docs/recorder.md).
+
 ## In 3DHeat
 
 Install it from the Games page of 3DHeat: 3DHeat installs it and runs it for you. The manifest

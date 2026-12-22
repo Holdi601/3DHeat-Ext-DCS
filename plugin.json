@@ -4,7 +4,7 @@
   "id": "dcs",
   "name": "DCS World",
   "kind": "game",
-  "what": "The theatres of your install as 3D levels, under your Tacview recordings",
+  "what": "The theatres of your install as 3D levels, under your Tacview recordings; and a read-only flight recorder for every unit, event and state of a mission",
   "games": [
     {
       "id": "dcs",
@@ -40,6 +40,11 @@
   "capabilities": {
     "maps": {
       "program": "heat3d-dcs"
+    },
+    "replays": {
+      "program": "heat3d-dcs",
+      "live": true,
+      "manual": true
     }
   },
   "newContent": {

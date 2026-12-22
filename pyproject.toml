@@ -9,13 +9,16 @@ description = "DCS World theatres into 3DHeat levels: the game's own ground, sea
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "fast-simplification>=0.2", "Pillow>=10"]
+dependencies = ["numpy>=1.24", "fast-simplification>=0.2", "Pillow>=10", "pyarrow>=14"]
 
 [project.optional-dependencies]
-test = ["pytest>=8.0"]
+test = ["pytest>=8.0", "lupa>=2.0"]
 
 [project.scripts]
 heat3d-dcs-maps = "heat3d_ext_dcs.cli:main"
 
 [tool.setuptools]
 packages = ["heat3d_ext_dcs", "heat3d_ext_dcs.app"]
+
+[tool.setuptools.package-data]
+heat3d_ext_dcs = ["reclua/*.lua"]

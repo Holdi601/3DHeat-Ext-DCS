@@ -12,12 +12,12 @@ The other pages explain each command step by step.
 
 ```text
 usage: heat3d-dcs-maps [-h] [--version]
-                       {list,level,towns,fit,ranges,catalog,models,layouts} ...
+                       {list,level,towns,fit,ranges,catalog,models,layouts,recorder} ...
 
 DCS World theatres into 3DHeat levels
 
 positional arguments:
-  {list,level,towns,fit,ranges,catalog,models,layouts}
+  {list,level,towns,fit,ranges,catalog,models,layouts,recorder}
     list                the theatres installed, and whether each can be read
     level               one theatre's ground and sea as a .glb level
     towns               a theatre's place names with DCS coordinates, as JSON
@@ -31,6 +31,8 @@ positional arguments:
                         (model-packs/dcs)
     layouts             each theatre's airbases, runways and parking stands as 3DHeat
                         layouts
+    recorder            the flight recorder: every unit, event and state of a mission,
+                        read-only
 
 options:
   -h, --help            show this help message and exit

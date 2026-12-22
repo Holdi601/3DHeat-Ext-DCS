@@ -1,0 +1,226 @@
+"""The DCS flight recorder: its Lua in a made-up DCS (fake_dcs.py), install and remove, and the conversion."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from heat3d_ext_dcs import recconvert, recorder
+
+pytest.importorskip("pyarrow")
+
+
+def _saved(tmp_path: Path, monkeypatch) -> Path:
+    sg = tmp_path / "Saved Games" / "DCS"
+    (sg / "Config").mkdir(parents=True)
+    monkeypatch.setenv("HEAT3D_DCS_SAVED_GAMES", str(sg))
+    return sg
+
+
+# ------------------------------------------------------------------ install / remove
+
+
+def test_install_and_remove_leave_the_users_files_as_they_were(tmp_path, monkeypatch):
+    sg = _saved(tmp_path, monkeypatch)
+    exp = sg / "Scripts" / "Export.lua"
+    exp.parent.mkdir(parents=True)
+    before = "local other=require('lfs');dofile(other.writedir()..'Scripts/OtherTool.lua')\n"
+    exp.write_text(before, encoding="utf-8")
+    ac = sg / "Config" / "autoexec.cfg"
+    ac_before = "options.graphics.maxfps = 120\n"
+    ac.write_text(ac_before, encoding="utf-8")
+
+    done = recorder.install(sg, deep=True)
+    assert any("Export.lua" in d for d in done)
+    text = exp.read_text(encoding="utf-8")
+    assert text.startswith(before) and recorder.MARK in text and text.count(recorder.MARK) == 1
+    assert recorder.AUTOEXEC_BEGIN in ac.read_text(encoding="utf-8")
+    assert (sg / "Scripts" / "Hooks" / "heat3d-recorder.lua").is_file()
+    for n in recorder.LUA_FILES:
+        assert (sg / "Scripts" / "heat3d-recorder" / n).is_file()
+    st = recorder.status(sg)
+    assert st["installed"] and st["current"] and st["export_line"] and st["deep_allowed"]
+
+    recorder.install(sg, deep=True)  # twice: still one line, one block
+    assert exp.read_text(encoding="utf-8").count(recorder.MARK) == 1
+    assert ac.read_text(encoding="utf-8").count(recorder.AUTOEXEC_BEGIN) == 1
+
+    recorder.remove(sg)
+    assert exp.read_text(encoding="utf-8") == before
+    assert ac.read_text(encoding="utf-8") == ac_before
+    assert not (sg / "Scripts" / "Hooks" / "heat3d-recorder.lua").exists()
+    assert not (sg / "Scripts" / "heat3d-recorder").exists()
+
+
+def test_an_export_lua_we_made_goes_again(tmp_path, monkeypatch):
+    sg = _saved(tmp_path, monkeypatch)
+    recorder.install(sg)
+    assert (sg / "Scripts" / "Export.lua").is_file()
+    recorder.remove(sg)
+    assert not (sg / "Scripts" / "Export.lua").exists()
+    assert not (sg / "Config" / "autoexec.cfg").exists()
+
+
+def test_config_round_trip_and_presets(tmp_path, monkeypatch):
+    sg = _saved(tmp_path, monkeypatch)
+    recorder.write_config(sg, recorder.PRESET_VALUES["low"])
+    c = recorder.read_config(sg)
+    assert c["world_hz"] == 5 and c["auto"] is False
+    recorder.write_config(sg, recorder.PRESET_VALUES["auto"])
+    c = recorder.read_config(sg)
+    assert c["auto"] is True and c["own_hz"] == 0 and c["world_hz"] == 10
+
+
+# ------------------------------------------------------------------ the Lua in a made-up DCS
+
+
+def _fly(tmp_path, monkeypatch, frames=300):
+    pytest.importorskip("lupa")
+    from fake_dcs import FakeDCS
+
+    sg = _saved(tmp_path, monkeypatch)
+    recorder.install(sg)
+    recorder.write_config(sg, {"auto": False, "deep_hz": 2, "world_hz": 10, "cockpit_hz": 5, "cockpit_args": 20,
+                               "draw_args": 5, "devices": 2, "cost_s": 0.001})
+    d = FakeDCS(sg)
+    d.start()
+    for i in range(frames):
+        d.frame()
+        lua_s, lua_e = d.scripting, d.export
+        if i == 50:   # the own aircraft fires at Red-1, which is hit and damaged
+            lua_s.execute("W[900] = { name = '16777999', type = 'Missile-X', cat = 1, x = 0, y = 0, z = 0, target = 101, launcher = 103, life0 = 1 }"
+                          " world.onEvent({ id = world.event.S_EVENT_SHOT, time = MT(), initiator = obj(Unit, 103), weapon = obj(Weapon, 900) })")
+            lua_e.execute("BALL[900] = { lat = 42.12, lon = 42.13, alt = 2500, hdg = 1 }")
+        if i == 60:
+            lua_e.execute("BALL[900] = nil")
+            lua_s.execute("W[900].dead = true"
+                          " world.onEvent({ id = world.event.S_EVENT_HIT, time = MT(), initiator = obj(Unit, 103), target = obj(Unit, 101), weapon = obj(Weapon, 900), weapon_name = 'Missile-X' })"
+                          " U[101].life = 12 SEEN = true FLAGS['5'] = 1")
+        if i == 200:  # the tank is destroyed and leaves
+            lua_s.execute("world.onEvent({ id = world.event.S_EVENT_DEAD, time = MT(), initiator = obj(Unit, 102) }) U[102].dead = true")
+            lua_e.execute("P[102].dead = true")
+        for p in (101, 103):
+            lua_e.execute(f"P[{p}].lat = P[{p}].lat + 0.00002")
+    d.stop()
+    return sg
+
+
+def test_the_lua_records_everything_in_a_made_up_dcs(tmp_path, monkeypatch):
+    sg = _fly(tmp_path, monkeypatch)
+    files = sorted((sg / "3DHeat" / "recordings").glob("*.h3r"))
+    assert {p.name.split("-")[-1] for p in files} == {"hook.h3r", "export.h3r"}
+    kinds = {}
+    for p in files:
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            k = json.loads(ln)["k"] if ln.startswith("{") else ln.split("\t")[0]
+            kinds[k] = kinds.get(k, 0) + 1
+    # export: hello, inventory, own every frame, the other tables, cockpit, every unit, the missile in flight, bye
+    for k in ("hello", "inventory", "own", "own_full", "cockpit", "w", "o", "b", "bo", "bogone", "ogone", "bye", "cost"):
+        assert kinds.get(k), (k, kinds)
+    assert kinds["own"] >= 250  # every frame (its values change every frame)
+    # hook: the mission, the deep state, its events, every unit's state, refs and descriptions, flags, players
+    for k in ("mission", "deep", "event", "new", "state", "ref", "desc", "flags", "player", "cb"):
+        assert kinds.get(k), (k, kinds)
+    hook = next(p for p in files if p.name.endswith("-hook.h3r")).read_text(encoding="utf-8")
+    deep = [json.loads(ln) for ln in hook.splitlines() if '"k":"deep"' in ln][0]
+    assert deep["d"]["ok"] and deep["d"]["way"] == "dostring_in scripting"
+    assert "10.0.0.1" not in hook  # another player's address is never written
+
+
+def test_conversion_makes_one_match_with_every_unit_event_and_state(tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    sg = _fly(tmp_path, monkeypatch)
+    rec = sg / "3DHeat" / "recordings"
+    ss = recconvert.sessions(rec)
+    assert len(ss) == 1 and ss[0].finished and len(ss[0].files) == 2
+    out = tmp_path / "out"
+    path = recconvert.convert(ss[0].files, out)
+    assert path.suffix == ".3dheat" and path.parent.parent.name == "dcs" and path.parent.name == "Caucasus"
+    assert path.name.startswith("Caucasus_Test-mission_Single-Player_")
+    with zipfile.ZipFile(path) as z:
+        man = json.loads(z.read("manifest.json"))
+        roles = man["roles"]
+        assert {"table", "match", "events", "props", "raw"} <= set(roles)
+        tdir = tmp_path / "x"
+        tdir.mkdir()
+        z.extractall(tdir)
+    t = pq.read_table(tdir / roles["table"])
+    meta = t.schema.metadata
+    hints = json.loads(meta[b"heat3d"])
+    assert hints["geo"]["lat0"] == 42 and hints["geo"]["lon0"] == 42
+    assert b"acmi" in meta
+    rows = t.to_pylist()
+    ev = [r for r in rows if r["Event"]]
+    words = {r["Event"] for r in ev}
+    assert {"spawn", "launch", "hit", "damage", "death", "despawn", "target_detected"} <= words, words
+    hit = next(r for r in ev if r["Event"] == "hit")
+    assert hit["Shooter"] == "103" and hit["Target"] == "101" and hit["WeaponName"] == "Missile-X"
+    dmg = next(r for r in ev if r["Event"] == "damage")
+    assert dmg["Object"] == "101" and dmg["Shooter"] == "103" and "20 -> 12" in dmg["Detail"]
+    pos = [r for r in rows if not r["Event"]]
+    objs = {r["Object"] for r in pos}
+    assert {"101", "102", "103"} <= objs
+    own = [r for r in pos if r["Object"] == "103"]
+    assert len(own) >= 250 and all(r["Pilot"] == "Tester" for r in own)
+    assert own[-1]["IAS"] > 150 and abs(own[-1]["AOA"] - 2.8648) < 1e-3 and own[-1]["VerticalGForce"] == 1.5
+    assert own[-1]["Flaps"] == 0.2 and own[-1]["EngineRPM"] == 85
+    red = [r for r in pos if r["Object"] == "101"]
+    assert red[0]["Type"] == "Air+FixedWing" and red[0]["Coalition"] == "Red"
+    assert red[-1]["Health"] == pytest.approx(0.6) and red[-1]["RadarOn"] == "1" or red[-1]["RadarOn"] == 1
+    assert red[-1]["Detected"] == 1 and red[-1]["Actor"] == "ai"
+    assert all(abs(r["X"]) < 50_000 and abs(r["Y"]) < 50_000 for r in pos)
+    props = pq.read_table(tdir / roles["props"]).to_pylist()
+    keys = {(r["Channel"], r["Key"]) for r in props}
+    assert ("cockpit", "arg.7") in keys and ("own_full", "TWSInfo.Emitters.1.Power") in keys
+    assert any(c == "deep" and k.startswith("getAmmo.1.count") for c, k in keys)
+    doc = json.loads((tdir / roles["match"]).read_text(encoding="utf-8"))
+    assert doc["format"] == "heat3d-sim-recording" and doc["deep"]["ok"] and doc["cost"]
+    assert doc["descs"]["Unit:Fighter-A"]["life"] == 20
+    raw = pq.read_table(tdir / roles["raw"])
+    assert raw.num_rows >= 500 and set(raw.column("file").to_pylist()) == {"hook", "export"}
+
+
+def test_sessions_pair_hook_and_export_files_by_time(tmp_path):
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    for name, t in (("20261222-100000-hook.h3r", 1000), ("20261222-100001-export.h3r", 1001),
+                    ("20261222-110000-hook.h3r", 4600), ("20261222-110002-export.h3r", 4602)):
+        side = "hook" if "hook" in name else "export"
+        (rec / name).write_text(json.dumps({"k": "hello", "t": 0, "d": {"side": side, "os_time": t}}) + "\n"
+                                + json.dumps({"k": "bye", "t": 1}) + "\n", encoding="utf-8")
+    ss = recconvert.sessions(rec)
+    assert [len(s.files) for s in ss] == [2, 2]
+    assert ss[0].files[1].name == "20261222-100001-export.h3r" and all(s.finished for s in ss)
+
+
+def test_every_lua_file_compiles_as_lua_5_1():
+    lupa = pytest.importorskip("lupa.luajit21")
+    lua = lupa.LuaRuntime(encoding="utf-8")
+    load = lua.eval("function(s, n) local f, err = loadstring(s, n) return err end")
+    for n in recorder.LUA_FILES:
+        assert load(recorder.lua_source(n), n) is None, n
+    assert load(recorder.HOOK_LOADER, "loader") is None
+    assert load(recorder.EXPORT_LINE, "line") is None
+    assert load(recorder.AUTOEXEC_BLOCK, "autoexec") is None
+
+
+def test_the_governor_lowers_a_rate_that_costs_too_much(tmp_path, monkeypatch):
+    pytest.importorskip("lupa")
+    from fake_dcs import FakeDCS
+
+    sg = _saved(tmp_path, monkeypatch)
+    recorder.install(sg)
+    recorder.write_config(sg, {"auto": True, "budget_ms": 0.000001, "cost_s": 0.0001, "cockpit_args": 50})
+    d = FakeDCS(sg)
+    d.start()
+    for _ in range(60):
+        d.frame()
+    d.stop()
+    text = next((sg / "3DHeat" / "recordings").glob("*-export.h3r")).read_text(encoding="utf-8")
+    rates = [json.loads(ln)["d"] for ln in text.splitlines() if ln.startswith('{"k":"rate"')]
+    assert rates and all(r["why"] == "over budget" for r in rates)
+    assert all(r["to"] >= 1 for r in rates)

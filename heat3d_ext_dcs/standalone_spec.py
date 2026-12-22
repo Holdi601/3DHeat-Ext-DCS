@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 from . import __version__
-from .app.spec import Check, GameSpec, MapSource, Spec
+from .app.spec import Check, GameSpec, Input, MapSource, Spec, Task
 
 #: A theatre above this many vertices at full detail is thinned to `THIN` metres for a one-click export.
 THIN = 50.0
@@ -183,6 +183,52 @@ def _content_hooks(**hooks) -> dict:
     return {k: v for k, v in hooks.items() if k in have}
 
 
+# ------------------------------------------------------------------ the flight recorder
+
+TOOL = "heat3d-dcs-maps"
+
+
+def _recordings(levels: Path) -> str:
+    from .recorder import default_out
+
+    return str(default_out())
+
+
+_OUT = Input("out", "Where the recorded missions go", "folder", default=_recordings)
+
+
+def _rate_choices() -> list[tuple[str, str]]:
+    from .recorder import PRESETS
+
+    return list(PRESETS.items())
+
+
+TASKS = [
+    Task("rec-install", "Set up the DCS flight recorder",
+         [Input("rate", "How often it records", "choice", default="auto", choices=_rate_choices(),
+                hint="As fast as DCS allows: it measures its own cost and slows down by itself if DCS would."),
+          Input("deep", "Every unit's health, fuel, ammo, targets and tasks", "choice", default="yes",
+                choices=[("yes", "Yes (single-player and your own server; adds a few lines to autoexec.cfg)"),
+                         ("no", "No (positions and your own aircraft only)")])],
+         lambda v, levels: [TOOL, "recorder", "install", "--rate", v.get("rate") or "auto",
+                            *(["--deep"] if (v.get("deep") or "yes") == "yes" else [])],
+         help="puts the recorder into your Saved Games DCS folder. It only reads; it changes nothing in a mission. "
+              "Start DCS after this.", kind="quick", action="Set up"),
+    Task("rec-watch", "Record DCS missions",
+         [_OUT],
+         lambda v, levels: [TOOL, "recorder", "watch", "-o", v["out"]],
+         help="DCS records while you fly; this turns each mission into one 3DHeat file when it ends", kind="live",
+         action="Start"),
+    Task("rec-convert", "Convert recorded DCS missions now", [_OUT],
+         lambda v, levels: [TOOL, "recorder", "convert", "-o", v["out"]],
+         help="every finished mission not converted yet", action="Convert"),
+    Task("rec-status", "Is the DCS recorder set up?", [],
+         lambda v, levels: [TOOL, "recorder", "status"], kind="quick", action="Check"),
+    Task("rec-remove", "Take the recorder out of DCS", [],
+         lambda v, levels: [TOOL, "recorder", "remove"],
+         help="deletes its files and its line in Export.lua; your recordings stay", kind="quick", action="Remove"),
+]
+
 SPEC = Spec(
     id="heat3d-dcs",
     name="3DHeat DCS",
@@ -201,6 +247,8 @@ SPEC = Spec(
         **_content_hooks(contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items),
     )],
     checks=_checks,
+    tasks=TASKS,
+    tray=True,
     min_free_gb=5.0,
     notice="Not affiliated with or endorsed by Eagle Dynamics.",
 )
