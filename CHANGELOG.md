@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1
+
+- `models`: textures a module keeps beside its models (a `Shapes/Textures` folder) are found too; the F4U-1D pilot
+  was missing its textures.
+
 ## 0.13.0
 
 - `recorder`: a read-only flight recorder for DCS World (Saved Games: `Scripts\Hooks`, one line in `Export.lua`, and
