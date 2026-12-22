@@ -55,7 +55,7 @@ def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator:
 
     `kinds` (`terrainkinds.Kind`): each a node `<prefix>:<level> <name>` with `EXT_mesh_gpu_instancing` over its
     finest shape (one primitive: POSITION, COLOR_0), its coarser shapes' meshes in `extras.lods`, the distance up
-    to which each but the last is drawn in `extras.lodDistances`, its placements as TRANSLATION and ROTATION."""
+    to which each but the last is drawn in `extras.lodDistances`, its placements as TRANSLATION and ROTATION (and SCALE where a kind has sizes)."""
     images = images or []
     need = size(parts, kinds) + sum(len(b) + 4 for b, _ in images)
     if need > LIMIT:
@@ -141,6 +141,9 @@ def write(path: str | Path, parts: list[tuple[str, list[Primitive]]], generator:
         t = np.asarray(k.translation, np.float32)
         attrs = {"TRANSLATION": plain(t, "VEC3", min=t.min(axis=0).tolist(), max=t.max(axis=0).tolist()),
                  "ROTATION": plain(k.rotation, "VEC4")}
+        per = getattr(k, "scale", None)
+        if per is not None and len(per) == k.count:
+            attrs["SCALE"] = plain(np.repeat(np.asarray(per, np.float32)[:, None], 3, axis=1), "VEC3")
         extras = {"kind": k.name, "family": k.family, "lods": ids[1:], "levels": list(k.labels),
                   "triangles": k.triangles, "count": int(k.count), "height": round(float(k.height), 3),
                   "lodSource": k.distance_source}

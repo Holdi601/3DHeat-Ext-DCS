@@ -337,3 +337,31 @@ def test_level_no_trees_and_boxes(dcs, tmp_path):
     meta, nodes = _level(dcs, tmp_path / "c", "--no-buildings")
     assert set(nodes) <= {"ground:TestTheatre", "water:TestTheatre"} | {n for n in nodes if n.startswith("ground")}
     assert meta["objects"] is None and meta["buildings"] is None
+
+
+def test_trees_are_drawn_at_their_placements_size(tmp_path):
+    """A tree's placement is its model times the scene's size (`SEED_SCALE`), on every axis; a house stays its
+    model's own size whatever the scene gives it."""
+    models = _models(tmp_path)
+    names = ["european_beech", "home2_b"]
+    inst = Instances(np.array([0, 0, 1], np.uint16), np.array([[0, 0, 0], [30, 0, 0], [60, 0, 0]], float),
+                     np.tile(np.array([[1, 0, 0]], np.float32), (3, 1)), np.tile(np.array([[0, 0, 1]], np.float32), (3, 1)),
+                     np.array([0.5, 0.25, 0.8], np.float32))
+    kinds, _ = tk.kinds(inst, names, models)
+    by = {k.name: k for k in kinds}
+    beech, house = by["european_beech"], by["home2_b"]
+    np.testing.assert_allclose(beech.scale, [0.5, 0.25])
+    assert house.scale is None and house.height == pytest.approx(8.0)
+    top = float(models["european_beech"].bounds[4])
+    assert beech.height == pytest.approx(top * 0.5, rel=1e-4)  # the tallest placement, not the model
+    path = tmp_path / "S.glb"
+    size = glb.write(path, [], kinds=kinds, level="Lvl")
+    assert size <= glb.size([], kinds)
+    doc, blob = glb.read(path)
+    nodes = {n["name"]: n for n in doc["nodes"]}
+    attrs = nodes["plants:Lvl european_beech"]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]
+    np.testing.assert_allclose(glb.accessor(doc, blob, attrs["SCALE"]), [[0.5] * 3, [0.25] * 3])
+    assert "SCALE" not in nodes["props:Lvl home2_b"]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]
+    # All at the model's size: no SCALE written at all.
+    same = Instances(inst.model, inst.position, inst.x_axis, inst.z_axis, np.ones(3, np.float32))
+    assert all(k.scale is None for k in tk.kinds(same, names, models)[0])

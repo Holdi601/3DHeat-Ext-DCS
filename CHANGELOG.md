@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.0
+
+- `level`: trees are drawn at the size the scene gives each placement instead of their model's full size, so a
+  forest no longer buries the towns. The scene's `SEED_SCALE` holds a random seed in its low 16 bits and the
+  placement's size less one as a float16 in its high 16 bits (read from the files; checked on the power lines,
+  whose 1 m wire this size stretches to the span between two poles' arms: 11,002 spans on flat ground, the median
+  off by 5 mm). On Caucasus the trees come out 0.3 to 1.0 times their model (median about 0.6: a European beech
+  17 m instead of 29 m). A tree kind's instances carry glTF `SCALE` (the same on every axis), and its
+  `extras.height` is its tallest placement's top. The level's summary lists the trees' sizes (`tree_sizes`).
+  Other objects stay at their model's size; scenes of the older layout (Nevada, The Channel) hold no size.
+
 ## 0.15.0
 
 - `recorder`: the window's *Set up the DCS flight recorder* has a switch for deep mode (*Also every unit's health,

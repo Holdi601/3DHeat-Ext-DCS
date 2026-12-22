@@ -11,8 +11,10 @@ to which each shape but the last is drawn (metres: the `.m5` ranges where the th
 Frames: a model's shape is in DCS's model frame (x forward, y up, z right) and a placement's axes are world axes
 (x north, y up, z east), the glTF's own, so a placement is the rotation with columns x, z cross x, z (made exactly
 orthonormal; the scene stores the axes as 16-bit values) and the position: no axis is mirrored and the game places
-nothing mirrored, so a kind's instances are translation and rotation (glTF's TRS, scale 1) exactly. A scene's
-per-placement variation (`SEED_SCALE`) is not interpreted: every placement is drawn at its model's own size.
+nothing mirrored, so a kind's instances are translation and rotation (glTF's TRS) exactly. A tree's placement has
+the scene's size too (`SEED_SCALE`, see `scene5`: 0.3 to 1.0 of its model), the same on every axis (glTF's SCALE);
+every other object is drawn at its model's own size (houses are 1 within 1 %; a power line's wire is stretched
+along one axis, which a uniform size would not draw).
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ class Kind:
     rotation: np.ndarray  # (n, 4) float32 quaternions x y z w
     height: float  # the tallest placement's top above its foot
     stand_in: str | None = None  # the model whose shape stands in for this one's (no file holds its own)
+    scale: np.ndarray | None = None  # (n,) float32 sizes, the same on every axis; None = every one 1
 
     @property
     def count(self) -> int:
@@ -64,7 +67,7 @@ class Kind:
         for v, f, _c in self.shapes:
             idx = 2 if len(v) <= 65535 else 4
             n += len(v) * 12 + len(v) * 4 + -(-f.size * idx // 4) * 4
-        return n + self.count * 28
+        return n + self.count * (40 if self.scale is not None else 28)
 
 
 def rotations(x_axis: np.ndarray, z_axis: np.ndarray) -> np.ndarray:
@@ -170,8 +173,9 @@ def family_of(model: Model, box: np.ndarray | None) -> tuple[str, str, tuple]:
 
 
 def make_kind(model: Model, positions: np.ndarray, x_axis: np.ndarray, z_axis: np.ndarray,
-              box: np.ndarray | None = None) -> Kind:
-    """The kind of one model from its placements (world positions and axes)."""
+              box: np.ndarray | None = None, scale: np.ndarray | None = None) -> Kind:
+    """The kind of one model from its placements (world positions and axes, and for a tree its sizes: `scale`,
+    one each; None or all 1 = the model's own size)."""
     prefix, family, colour = family_of(model, box)
     shapes = []
     for p in model.levels:
@@ -183,10 +187,18 @@ def make_kind(model: Model, positions: np.ndarray, x_axis: np.ndarray, z_axis: n
     # The tallest top: the model's box corners turned by each placement's rotation (its y row).
     lo, hi = model.bounds[:3], model.bounds[3:]
     corners = np.array([[a, b, c] for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for c in (lo[2], hi[2])])
-    top = float((corners @ rot[:, 1, :].T).max()) if len(rot) else 0.0
+    size = None
+    if scale is not None and model.tree and len(scale) == len(rot):
+        size = np.asarray(scale, np.float32)
+        if np.all(size == 1):
+            size = None
+    tops = corners @ rot[:, 1, :].T  # (8, n)
+    if size is not None:
+        tops = tops * size
+    top = float(tops.max()) if len(rot) else 0.0
     return Kind(model.name, prefix, family, shapes, [f"lod{i}" for i in range(len(shapes))], dists, source,
                 np.asarray(positions, np.float32), quaternions(rot).astype(np.float32), max(top, 0.0),
-                model.stand_in)
+                model.stand_in, size)
 
 
 def kinds(inst, names: list[str], models: dict[str, Model], boxes: np.ndarray | None = None,
@@ -207,6 +219,6 @@ def kinds(inst, names: list[str], models: dict[str, Model], boxes: np.ndarray | 
             continue
         sel = order[a:b]
         out.append(make_kind(model, inst.position[sel], inst.x_axis[sel], inst.z_axis[sel],
-                             None if boxes is None else boxes[m]))
+                             None if boxes is None else boxes[m], inst.sizes()[sel]))
         drawn[sel] = True
     return out, drawn

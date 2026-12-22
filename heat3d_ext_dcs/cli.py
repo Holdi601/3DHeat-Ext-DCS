@@ -286,7 +286,7 @@ def _buildings(scene: Path, region: Region | None, modelled: set[int] | None = N
         inst = sc.instances(touches=None if region is None else region.touches, models=set(kinds))
         if region is not None and len(inst):
             keep = region.holds(inst.position[:, 0], inst.position[:, 2])
-            inst = type(inst)(inst.model[keep], inst.position[keep], inst.x_axis[keep], inst.z_axis[keep])
+            inst = inst.subset(keep)
         rows = buildings.boxes(inst, sc.boxes)
         kind = [buildings.KINDS.index(kinds[int(m)]) for m in inst.model]
         boxed = [i for i, m in enumerate(inst.model.tolist()) if not modelled or m not in modelled]
@@ -314,7 +314,7 @@ def _objects(t, region: Region | None, trees: bool) -> dict:
         names, boxes = sc.models, sc.boxes
     if region is not None and len(inst):
         keep = region.holds(inst.position[:, 0], inst.position[:, 2])
-        inst = type(inst)(inst.model[keep], inst.position[keep], inst.x_axis[keep], inst.z_axis[keep])
+        inst = inst.subset(keep)
     placed = Counter(inst.model.tolist())
     models = lib.load([names[m] for m in placed if m in wanted])
     # A placed tree no file holds a shape for: the most placed tree of the region (or the theatre's first) stands
@@ -341,6 +341,17 @@ def _objects(t, region: Region | None, trees: bool) -> dict:
             "missing": missing, "errors": dict(lib.errors)}
 
 
+def _tree_sizes(kinds) -> dict:
+    """The trees' sizes as the scene gives them (times their model's), over every placed tree."""
+    import numpy as np
+
+    sizes = [k.scale if k.scale is not None else np.ones(k.count, np.float32) for k in kinds if k.prefix == "plants"]
+    if not sizes:
+        return {}
+    v = np.concatenate(sizes)
+    return {"min": round(float(v.min()), 3), "median": round(float(np.median(v)), 3), "max": round(float(v.max()), 3)}
+
+
 def _objects_json(o: dict, in_glb: bool, trees: bool) -> dict:
     ks = o["kinds"]
     fam = {}
@@ -361,6 +372,7 @@ def _objects_json(o: dict, in_glb: bool, trees: bool) -> dict:
         "per_family": fam,
         "lod_distances": src,
         "stand_ins": {k.name: k.stand_in for k in ks if k.stand_in},
+        "tree_sizes": _tree_sizes(ks),
         "without_a_model": dict(o["missing"].most_common(40)),
         "unreadable_files": o["errors"],
     }

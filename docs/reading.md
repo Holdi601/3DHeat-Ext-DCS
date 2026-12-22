@@ -63,7 +63,9 @@ the weapons, sensors and units came out as the files give them.
   (`fabricTextureArray`, `decalTextureArray`) not at all. The scene's own layout is in
   [`heat3d_ext_dcs/scene5.py`](https://github.com/Holdi601/3DHeat-Ext-DCS/blob/main/heat3d_ext_dcs/scene5.py); every
   theatre installed reads (two older theatres in a variant layout the reader knows too).
-- A placement's size variation (the scene's `SEED_SCALE`): every object is drawn at its model's own size.
+- A size for objects other than trees (the scene's `SEED_SCALE`): read, but houses and the other objects are drawn at
+  their model's own size (houses are 1 within 1 %); a power line's wire, which the size stretches along one axis,
+  stays 1 m long.
 - Light sources (no shape), and placed models no `.ref` holds (trees among them get a stand-in tree).
 - **The road network as a graph** (`roads/*.rn4`): not decoded.
 - The sea's waves, the terrain's own lower levels of detail.
