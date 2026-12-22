@@ -311,10 +311,53 @@ def test_remove_gives_back_a_file_without_a_last_line_end(tmp_path, monkeypatch)
     assert ac.read_bytes() == b"a = 1\r\nb = 2"
 
 
-def test_the_window_never_turns_on_the_autoexec_block():
+def test_the_window_switch_for_deep_mode_is_off_by_default_and_round_trips(tmp_path, monkeypatch):
+    """The window's deep-mode switch (user 2026-12-22): off by default; on adds the autoexec.cfg block, off takes it
+    out again byte for byte. The block only fills the two allow-lists ED documents for Saved Games\\DCS\\Config\\
+    autoexec.cfg (API\\Sim_ControlAPI.md) and never opens the unsafe API to the mission scripts themselves."""
+    from heat3d_ext_dcs import cli
     from heat3d_ext_dcs.standalone_spec import TASKS
 
-    for task in TASKS:
-        assert all(i.key != "deep" for i in task.inputs), task.id
-        for rate in ("auto", "max", ""):
-            assert "--deep" not in task.argv({"rate": rate, "out": "x", "deep": "yes"}, Path("x")), task.id
+    task = next(t for t in TASKS if t.id == "rec-install")
+    deep = next(i for i in task.inputs if i.key == "deep")
+    assert deep.default == "no" and [v for v, _ in deep.choices] == ["no", "yes"]
+    assert "integrity check" in deep.hint
+    for other in TASKS:
+        if other is not task:
+            assert all(i.key != "deep" for i in other.inputs), other.id
+            assert "--deep" not in other.argv({"rate": "auto", "out": "x", "deep": "yes"}, Path("x")), other.id
+    argv = lambda **v: task.argv({"rate": "auto", **v}, Path("x"))
+    assert "--deep" not in argv() and "--no-deep" in argv()
+    assert "--deep" not in argv(deep="no") and "--deep" in argv(deep="yes") and "--no-deep" not in argv(deep="yes")
+
+    body = [ln.strip() for ln in recorder.AUTOEXEC_BLOCK.splitlines()[1:-1]]
+    assert body == ["net = net or {}",
+                    "net.allow_unsafe_api = net.allow_unsafe_api or {}",
+                    'table.insert(net.allow_unsafe_api, "userhooks")',
+                    "net.allow_dostring_in = net.allow_dostring_in or {}",
+                    'table.insert(net.allow_dostring_in, "mission")',
+                    'table.insert(net.allow_dostring_in, "scripting")']
+    assert not any("allow_unsafe_api" in ln and '"scripting"' in ln for ln in body)
+
+    sg = _saved(tmp_path, monkeypatch)
+    monkeypatch.setenv("HEAT3D_NO_UPDATE", "1")
+    monkeypatch.setattr(recorder, "dcs_running", lambda: False)
+    ac = sg / "Config" / "autoexec.cfg"
+    ac.write_bytes(b"options.graphics.maxfps = 90\r\n")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    def run(**v):
+        assert cli.main(argv(**v)[1:] + ["--saved-games", str(sg)]) == 0
+
+    run()  # default: no block
+    assert recorder.AUTOEXEC_BEGIN not in ac.read_text(encoding="utf-8")
+    assert ac.read_bytes() == before[ac]
+    run(deep="yes")
+    assert ac.read_text(encoding="utf-8").count(recorder.AUTOEXEC_BEGIN) == 1 and recorder.status(sg)["deep_allowed"]
+    run(deep="yes")
+    assert ac.read_text(encoding="utf-8").count(recorder.AUTOEXEC_BEGIN) == 1
+    # every file it wrote is under this Saved Games folder (none in a DCS install)
+    assert all(sg in p.parents for p in tmp_path.rglob("*") if p.is_file() and p not in before)
+    run(deep="no")
+    assert ac.read_bytes() == before[ac] and not recorder.status(sg)["deep_allowed"]
+    assert recorder.status(sg)["installed"]

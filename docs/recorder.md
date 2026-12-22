@@ -36,10 +36,18 @@ heat3d-dcs-maps recorder remove              # takes everything out again; recor
 | `Scripts\Hooks\heat3d-recorder.lua` | loads it when DCS starts |
 | `Scripts\Export.lua` | one line at the end loads its export part; other tools' lines (Tacview, SRS ...) keep working |
 | `3DHeat\recorder.lua` | the rates |
-| `Config\autoexec.cfg` | only with `--deep` (command line only, off by default; the window never sets it): a marked block that lets the hook reach the mission scripting state |
+| `Config\autoexec.cfg` | only with `--deep` (in the window: *Also every unit's health, fuel, ammo and targets*, off by default): a marked block that lets the hook reach the mission scripting state |
 
 The first time a shared file is changed, a copy of it as it was stays beside it (`.heat3d-backup`). `remove`
 deletes the recorder's files and cuts its line and block out again.
+
+**Multiplayer integrity check.** Everything above sits in your own `Saved Games\DCS` folder; nothing in the DCS
+install is changed. The integrity check compares the game's own files; `autoexec.cfg` is not one of them (DCS does
+not ship it; Eagle Dynamics' own documentation, `API\Sim_ControlAPI.md` in the install, tells you to create it for
+exactly these settings). The deep-mode block only fills the two allow-lists that documentation names
+(`net.allow_unsafe_api = {"userhooks"}`, `net.allow_dostring_in = {"mission", "scripting"}`); it does not open the
+unsafe functions to mission scripts. Setting the switch back to *No* (or `install --no-deep`, or `remove`) takes the
+block out again. On someone else's server deep mode has no effect: there DCS keeps the mission state on the server.
 
 ## Recording
 

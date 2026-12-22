@@ -42,6 +42,9 @@ def cmd_install(args) -> int:
     for sg in folders:
         for line in recorder.install(sg, deep=args.deep, preset=args.rate):
             print(line)
+        if getattr(args, "no_deep", False):
+            for line in recorder.disable_deep(sg):
+                print(line)
     return 0 if folders else 2
 
 
@@ -123,9 +126,12 @@ def add(sub) -> None:
 
     p = rs.add_parser("install", help="put the recorder into Saved Games\\DCS (Scripts\\Hooks, one line in Export.lua)")
     common(p)
-    p.add_argument("--deep", action="store_true",
+    d = p.add_mutually_exclusive_group()
+    d.add_argument("--deep", action="store_true",
                    help="also let it read the mission scripting state (every unit's life, fuel, ammo, targets, tasks): "
-                        "adds a marked block to Config\\autoexec.cfg")
+                        "adds a marked block to Config\\autoexec.cfg (the multiplayer integrity check still passes)")
+    d.add_argument("--no-deep", action="store_true",
+                   help="take that block out again if it is there (default: leave it as it is)")
     p.add_argument("--rate", choices=list(recorder.PRESETS), help="a rate preset (default: auto)")
     p.set_defaults(run=cmd_install)
 

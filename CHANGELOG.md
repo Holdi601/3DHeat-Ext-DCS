@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0
+
+- `recorder`: the window's *Set up the DCS flight recorder* has a switch for deep mode (*Also every unit's health,
+  fuel, ammo and targets*), off by default. *Yes* adds the marked `Config\autoexec.cfg` block, *No* takes it out
+  again byte for byte (`recorder install --no-deep` on the command line). The block stays in your Saved Games folder
+  and the multiplayer integrity check still passes (docs/recorder.md).
+
 ## 0.14.0
 
 - `level`: the theatre's placed objects are drawn as the theatre's own models instead of boxes: houses, flats,
