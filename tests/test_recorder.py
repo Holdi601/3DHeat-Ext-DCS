@@ -224,3 +224,84 @@ def test_the_governor_lowers_a_rate_that_costs_too_much(tmp_path, monkeypatch):
     rates = [json.loads(ln)["d"] for ln in text.splitlines() if ln.startswith('{"k":"rate"')]
     assert rates and all(r["why"] == "over budget" for r in rates)
     assert all(r["to"] >= 1 for r in rates)
+
+
+# ------------------------------------------------------------------ Tacview keeps recording beside us
+
+#: A stand-in for Tacview's export script (made up here): it chains the export functions it finds, as such tools do,
+#: and counts its own calls.
+FAKE_TACVIEW = """
+TV = { start = 0, before = 0, after = 0, activity = 0, stop = 0 }
+local p = { start = LuaExportStart, before = LuaExportBeforeNextFrame, after = LuaExportAfterNextFrame,
+  activity = LuaExportActivityNextEvent, stop = LuaExportStop }
+function LuaExportStart() TV.start = TV.start + 1 if p.start then p.start() end end
+function LuaExportBeforeNextFrame() TV.before = TV.before + 1 if p.before then p.before() end end
+function LuaExportAfterNextFrame() TV.after = TV.after + 1 if p.after then p.after() end end
+function LuaExportActivityNextEvent(t) TV.activity = TV.activity + 1 local r if p.activity then r = p.activity(t) end return t + 0.1 end
+function LuaExportStop() TV.stop = TV.stop + 1 if p.stop then p.stop() end end
+"""
+TACVIEW_LINE = "local tvlfs=require('lfs');dofile(tvlfs.writedir()..'Scripts/FakeTacviewExport.lua')"
+OTHER_HOOK = """
+OTHER = { frames = 0, starts = 0 }
+DCS.setUserCallbacks({
+  onSimulationStart = function() OTHER.starts = OTHER.starts + 1 end,
+  onSimulationFrame = function() OTHER.frames = OTHER.frames + 1 end,
+  onPlayerTrySendChat = function(id, msg, to) return 'filtered by the other hook' end,
+})
+"""
+
+
+@pytest.mark.parametrize("where", ["before", "after", "absent"])
+@pytest.mark.parametrize("nl", [b"\n", b"\r\n"])
+def test_tacview_keeps_recording_beside_the_recorder(tmp_path, monkeypatch, where, nl):
+    pytest.importorskip("lupa")
+    from fake_dcs import FakeDCS
+
+    sg = _saved(tmp_path, monkeypatch)
+    scripts = sg / "Scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "FakeTacviewExport.lua").write_text(FAKE_TACVIEW, encoding="utf-8")
+    exp = scripts / "Export.lua"
+    head = b"-- the user's own Export.lua" + nl + b"local x = 1" + nl
+    before = head + (TACVIEW_LINE.encode() + nl if where == "before" else b"")
+    exp.write_bytes(before)
+    recorder.install(sg)
+    if where == "after":  # Tacview installed after the recorder: its line comes last
+        exp.write_bytes(exp.read_bytes() + TACVIEW_LINE.encode() + nl)
+    d = FakeDCS(sg, via_export_lua=True, other_hook=OTHER_HOOK)
+    d.start()
+    for _ in range(40):
+        d.frame()
+    d.stop()
+    tv = d.export.globals().TV
+    if where == "absent":
+        assert tv is None
+    else:  # Tacview's every export function ran every time, whichever line comes first
+        assert (tv.start, tv.before, tv.after, tv.activity, tv.stop) == (1, 40, 40, 40, 1)
+    text = next((sg / "3DHeat" / "recordings").glob("*-export.h3r")).read_text(encoding="utf-8")
+    assert sum(1 for ln in text.splitlines() if ln.startswith('{"k":"own"')) >= 39
+    assert '{"k":"bye"' in text
+    # the other hook keeps its callbacks, and its answer to onPlayerTry* stands
+    other = d.hook.globals().OTHER
+    assert other.starts == 1 and other.frames == 40
+    assert d.hook.eval("CB.onPlayerTrySendChat(2, 'hi', -1)") == "filtered by the other hook"
+    assert next((sg / "3DHeat" / "recordings").glob("*-hook.h3r")).stat().st_size > 0
+    # remove: every byte of the user's and Tacview's lines as it was
+    recorder.remove(sg)
+    after = exp.read_bytes()
+    want = before + (TACVIEW_LINE.encode() + nl if where == "after" else b"")
+    assert after == want
+
+
+def test_remove_gives_back_a_file_without_a_last_line_end(tmp_path, monkeypatch):
+    sg = _saved(tmp_path, monkeypatch)
+    exp = sg / "Scripts" / "Export.lua"
+    exp.parent.mkdir(parents=True)
+    exp.write_bytes(TACVIEW_LINE.encode())  # no line end at the end
+    ac = sg / "Config" / "autoexec.cfg"
+    ac.write_bytes(b"a = 1\r\nb = 2")
+    recorder.install(sg, deep=True)
+    assert exp.read_bytes().startswith(TACVIEW_LINE.encode() + b"\n")
+    recorder.remove(sg)
+    assert exp.read_bytes() == TACVIEW_LINE.encode()
+    assert ac.read_bytes() == b"a = 1\r\nb = 2"

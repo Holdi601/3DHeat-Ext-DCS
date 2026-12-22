@@ -142,8 +142,18 @@ DCS = {
   getCurrentMission = function() return { mission = { theatre = 'Caucasus', date = { Day = 1, Month = 6, Year = 2011 }, coalition = { blue = { country = {} } } } } end,
   getMissionOptions = function() return { difficulty = { labels = true } } end,
   getMissionDescription = function() return 'A test.' end,
-  setUserCallbacks = function(cb) CB = cb end,
+  setUserCallbacks = function(cb) HOOKS[#HOOKS + 1] = cb end,
 }
+-- DCS calls every hook's callback in load order; a value returned by an onPlayerTry* ends the chain
+HOOKS = {}
+CB = setmetatable({}, { __index = function(_, name)
+  return function(...)
+    for _, cb in ipairs(HOOKS) do
+      local f = cb[name]
+      if f then local r = f(...) if r ~= nil and name:match('^onPlayerTry') then return r end end
+    end
+  end
+end })
 net = {
   get_my_player_id = function() return 1 end, get_player_list = function() return { 1 } end,
   get_player_info = function(id) return { id = id, name = 'Tester', side = 2, slot = '103', ping = 0, ipaddr = '10.0.0.1' } end,
@@ -158,7 +168,7 @@ Export = { LoGetVersionInfo = function() return { ProductName = 'Test' } end }
 class FakeDCS:
     """Saved Games\\DCS (a temp folder with the recorder installed) and the three states on one model clock."""
 
-    def __init__(self, saved: Path):
+    def __init__(self, saved: Path, via_export_lua: bool = False, other_hook: str | None = None):
         from lupa.luajit21 import LuaRuntime
 
         self.saved = Path(saved)
@@ -175,7 +185,8 @@ class FakeDCS:
             g.MT = lambda: self.t
             g.WD = wd
             g.MKDIR = mkdir
-            lua.execute("lfs = { writedir = function() return WD end, mkdir = function(p) return MKDIR(p) end }")
+            lua.execute("lfs = { writedir = function() return WD end, mkdir = function(p) return MKDIR(p) end }"
+                        " package.preload['lfs'] = function() return lfs end")
             return lua
 
         self.scripting = runtime()
@@ -185,9 +196,14 @@ class FakeDCS:
         self.hook = runtime()
         self.hook.execute(HOOK)
         self.hook.globals().DOSTRING = self._dostring
-        self.export.execute(f"dofile(WD .. 'Scripts/heat3d-recorder/export.lua')")
-        self.hook.execute(f"dofile(WD .. 'Scripts/heat3d-recorder/hook.lua')")
-        self.cb = self.hook.globals().CB
+        # DCS runs Saved Games\\DCS\\Scripts\\Export.lua (with every tool's line in it), or the test loads ours alone
+        if via_export_lua:
+            self.export.execute("dofile(WD .. 'Scripts/Export.lua')")
+        else:
+            self.export.execute("dofile(WD .. 'Scripts/heat3d-recorder/export.lua')")
+        if other_hook:
+            self.hook.execute(other_hook)
+        self.hook.execute("dofile(WD .. 'Scripts/Hooks/heat3d-recorder.lua')")
 
     def _dostring(self, state, code):
         if state != "scripting":
@@ -197,13 +213,15 @@ class FakeDCS:
 
     def start(self):
         self.hook.execute("CB.onMissionLoadEnd() CB.onSimulationStart()")
-        self.export.execute("LuaExportStart()")
+        self.export.execute("if LuaExportStart then LuaExportStart() end")
 
     def frame(self, dt=1 / 50):
         self.t += dt
-        self.export.execute("LuaExportAfterNextFrame()")
+        self.export.execute("if LuaExportBeforeNextFrame then LuaExportBeforeNextFrame() end"
+                            " if LuaExportAfterNextFrame then LuaExportAfterNextFrame() end"
+                            " if LuaExportActivityNextEvent then LuaExportActivityNextEvent(MT()) end")
         self.hook.execute("CB.onSimulationFrame()")
 
     def stop(self):
-        self.export.execute("LuaExportStop()")
+        self.export.execute("if LuaExportStop then LuaExportStop() end")
         self.hook.execute("CB.onSimulationStop()")

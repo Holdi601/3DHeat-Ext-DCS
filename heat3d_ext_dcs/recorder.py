@@ -184,6 +184,44 @@ def _backup(p: Path) -> None:
         shutil.copy2(p, b)
 
 
+def _nl(data: bytes) -> bytes:
+    return b"\r\n" if b"\r\n" in data else b"\n"
+
+
+def _append(p: Path, block: str) -> None:
+    """`block` (lines) at the end of `p`, byte for byte as the file was before it: its own line ends kept. A missing
+    last line end is added (and noted beside the file, so `_cut` takes it away again)."""
+    data = p.read_bytes() if p.is_file() else b""
+    nl = _nl(data)
+    if data and not data.endswith(b"\n"):
+        data += nl
+        p.with_name(p.name + ".heat3d-nl").write_bytes(b"")
+    body = nl.join(block.rstrip("\n").encode("utf-8").split(b"\n")) + nl
+    p.write_bytes(data + body)
+
+
+def _cut(p: Path, pattern: bytes) -> bool:
+    """Takes out what `pattern` (bytes, with its line end) matches, and the line end `_append` added; every
+    other byte stays as it was. Returns whether something was cut."""
+    data = p.read_bytes()
+    new, n = re.subn(pattern, b"", data, flags=re.S)
+    if not n:
+        return False
+    flag = p.with_name(p.name + ".heat3d-nl")
+    if flag.is_file():
+        if new.endswith(b"\r\n"):
+            new = new[:-2]
+        elif new.endswith(b"\n"):
+            new = new[:-1]
+        flag.unlink()
+    p.write_bytes(new)
+    return True
+
+
+_EXPORT_RE = rb"[^\r\n]*" + re.escape(MARK.encode()) + rb"[^\r\n]*(?:\r?\n|$)"
+_AUTOEXEC_RE = re.escape(AUTOEXEC_BEGIN.encode()) + rb".*?" + re.escape(AUTOEXEC_END.encode()) + rb"(?:\r?\n|$)"
+
+
 def install(sg: Path, deep: bool = False, preset: str | None = None, log=print) -> list[str]:
     """The recorder into one Saved Games\\DCS* folder. Returns what was done, line by line."""
     done = []
@@ -197,16 +235,16 @@ def install(sg: Path, deep: bool = False, preset: str | None = None, log=print) 
     (hooks / "heat3d-recorder.lua").write_text(HOOK_LOADER, encoding="utf-8")
     done.append(f"wrote {hooks / 'heat3d-recorder.lua'}")
     exp = sg / "Scripts" / "Export.lua"
-    text = exp.read_text(encoding="utf-8", errors="replace") if exp.is_file() else ""
-    if MARK not in text:
+    data = exp.read_bytes() if exp.is_file() else b""
+    if MARK.encode() not in data:
         _backup(exp)
         if not exp.is_file():
             (exp.with_name(exp.name + ".heat3d-created")).write_text("Export.lua was made by the 3DHeat recorder\n", encoding="utf-8")
-        exp.write_text(text + ("" if text.endswith("\n") or not text else "\n") + EXPORT_LINE + "\n", encoding="utf-8")
-        done.append(f"added one line to {exp}")
-    else:
-        lines = [EXPORT_LINE if MARK in ln else ln for ln in text.splitlines()]
-        exp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _append(exp, EXPORT_LINE)
+        done.append(f"added one line to {exp} (every other line stays as it was)")
+    elif EXPORT_LINE.encode() not in data:  # an older recorder's line: only that line is replaced
+        nl = _nl(data)
+        exp.write_bytes(re.sub(_EXPORT_RE, lambda m: EXPORT_LINE.encode() + (nl if m.group(0).endswith(b"\n") else b""), data, count=1))
     cfg = sg / "3DHeat" / "recorder.lua"
     if preset or not cfg.is_file():
         write_config(sg, PRESET_VALUES.get(preset or "auto", {}))
@@ -219,12 +257,13 @@ def install(sg: Path, deep: bool = False, preset: str | None = None, log=print) 
 
 def enable_deep(sg: Path) -> list[str]:
     p = sg / "Config" / "autoexec.cfg"
-    text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
-    if AUTOEXEC_BEGIN in text:
+    if p.is_file() and AUTOEXEC_BEGIN.encode() in p.read_bytes():
         return []
     _backup(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text + ("" if text.endswith("\n") or not text else "\n") + AUTOEXEC_BLOCK, encoding="utf-8")
+    if not p.is_file():
+        p.with_name(p.name + ".heat3d-created").write_text("autoexec.cfg was made by the 3DHeat recorder\n", encoding="utf-8")
+    _append(p, AUTOEXEC_BLOCK)
     return [f"added the recorder's block to {p}"]
 
 
@@ -232,14 +271,12 @@ def disable_deep(sg: Path) -> list[str]:
     p = sg / "Config" / "autoexec.cfg"
     if not p.is_file():
         return []
-    text = p.read_text(encoding="utf-8", errors="replace")
-    if AUTOEXEC_BEGIN not in text:
+    if not _cut(p, _AUTOEXEC_RE):
         return []
-    new = re.sub(re.escape(AUTOEXEC_BEGIN) + r".*?" + re.escape(AUTOEXEC_END) + r"\n?", "", text, flags=re.S)
-    if not new.strip():
+    created = p.with_name(p.name + ".heat3d-created")
+    if created.is_file() and not p.read_bytes().strip():
         p.unlink()
-    else:
-        p.write_text(new, encoding="utf-8")
+        created.unlink()
     return [f"took the recorder's block out of {p}"]
 
 
@@ -260,16 +297,12 @@ def remove(sg: Path, keep_deep: bool = False) -> list[str]:
         done.append(f"deleted {loader}")
     exp = sg / "Scripts" / "Export.lua"
     if exp.is_file():
-        text = exp.read_text(encoding="utf-8", errors="replace")
-        if MARK in text:
-            new = "\n".join(ln for ln in text.splitlines() if MARK not in ln)
+        if _cut(exp, _EXPORT_RE):
             created = exp.with_name(exp.name + ".heat3d-created")
-            if not new.strip() and created.is_file():
+            if created.is_file() and not exp.read_bytes().strip():
                 exp.unlink()
                 created.unlink()
-            else:
-                exp.write_text(new + ("\n" if new else ""), encoding="utf-8")
-            done.append(f"took our line out of {exp}")
+            done.append(f"took our line out of {exp} (every other line as it was)")
     if not keep_deep:
         done += disable_deep(sg)
     return done
