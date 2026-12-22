@@ -3,7 +3,8 @@ The base colours of DCS World's models, as the model pack writes them: each EDM 
 found where the game finds it, decoded, scaled down and stored once per unit file, with the material's colour (the
 texture's average) for far or untextured draws.
 
-- Textures: every `Textures` folder (loose files and `.zip` archives) under a module of `CoreMods` and `Mods`, and
+- Textures: every `Textures` folder (loose files and `.zip` archives) under a module of `CoreMods` and `Mods`
+  (a `Shapes/Textures` folder too), and
   `Bazar/World/textures`, `Bazar/Textures`; a model's own module is searched first. Formats: DDS (BC1-BC7 and
   uncompressed), TGA, PNG, BMP, JPEG, as Pillow reads them. A DDS is read from its first mip level no larger than
   needed, not decoded whole.
@@ -119,6 +120,11 @@ class TextureIndex:
                 low = d.lower()
                 if low == "textures":
                     _index_dir(Path(dirpath) / d, self.by_name, key)
+                elif low == "shapes":
+                    # Some modules keep a model's textures beside it, in Shapes/Textures.
+                    for sub in os.scandir(Path(dirpath) / d):
+                        if sub.is_dir() and sub.name.lower() == "textures":
+                            _index_dir(Path(sub.path), self.by_name, key)
                 elif low not in _SKIP:
                     keep.append(d)
             dirs[:] = keep

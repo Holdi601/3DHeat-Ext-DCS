@@ -232,3 +232,15 @@ def test_level_ground_written_with_its_colour(tmp_path):
     assert prims[0]["material"] == 0 and "TEXCOORD_0" in prims[0]["attributes"]
     assert glb.accessor(doc, blob, prims[0]["attributes"]["COLOR_0"]).tolist()[0] == [30, 140, 40, 255]
     assert "material" not in prims[1] and doc["images"][0]["mimeType"] == "image/jpeg"
+
+
+def test_textures_beside_the_models_in_shapes_are_found(tmp_path):
+    """A module may keep a model's textures in Shapes/Textures (a zip) rather than in its own Textures folder."""
+    mod = tmp_path / "CoreMods" / "aircraft" / "Plane"
+    (mod / "Shapes" / "Textures").mkdir(parents=True)
+    (mod / "Shapes" / "plane_pilot.edm").write_bytes(b"")
+    with zipfile.ZipFile(mod / "Shapes" / "Textures" / "Plane_Pilot.zip", "w") as z:
+        z.writestr("Plane_Pilot_01.dds", _dds_bc1(4, 4, [0x1234]))
+    index = textures.TextureIndex(tmp_path)
+    got = index.find("plane_pilot_01", textures.module_of(mod / "Shapes" / "plane_pilot.edm"))
+    assert got is not None and got.member == "Plane_Pilot_01.dds"
