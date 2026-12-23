@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
+  installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
+  file already in the levels folder as `changed`, so the program offers to extract it again.
+
 ## 0.16.0
 
 - `level`: trees are drawn at the size the scene gives each placement instead of their model's full size, so a

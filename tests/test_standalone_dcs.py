@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 
 import pytest
 
@@ -11,6 +12,14 @@ import synth
 from heat3d_ext_dcs import install
 from heat3d_ext_dcs.app import entry, paths
 from heat3d_ext_dcs.standalone_spec import SPEC
+
+
+def glb(payload: bytes = b"") -> bytes:
+    """A whole glTF 2.0 binary carrying `payload` (the app refuses an empty or broken .glb)."""
+    js = b'{"asset":{"version":"2.0"}}' + b" " * 1
+    b = payload + b"\0" * (-len(payload) % 4)
+    body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(b), 0x004E4942) + b
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
 
 
 @pytest.fixture
@@ -73,12 +82,12 @@ def test_area_levels_made_before_the_manifest_are_not_new(dcs, tmp_path, capsys)
     # the game files it is current (and said to be untracked), older outdated.
     out = tmp_path / "levels" / "dcs"
     (out / "Alpha" / "r1").mkdir(parents=True)
-    glb = out / "Alpha" / "r1" / "Alpha-r1.glb"
-    glb.write_bytes(b"glTF")
+    level = out / "Alpha" / "r1" / "Alpha-r1.glb"
+    level.write_bytes(glb(b"glTF"))
     (out / "Alpha.layouts.json").write_text("{}", encoding="utf-8")
     maps = status(capsys)["maps"]
     assert [(m["id"], m["state"], m.get("untracked")) for m in maps] == [("Alpha", "current", True)]
-    os.utime(glb, (1, 1))
+    os.utime(level, (1, 1))
     assert {m["id"]: m["state"] for m in status(capsys)["maps"]} == {"Alpha": "outdated"}
 
 
@@ -92,7 +101,7 @@ def test_layouts_alone_and_level_ids(dcs, tmp_path):
     assert not [p for p in _existing(out, m) if p.exists()]  # airbase layouts alone are no level
     assert _level_id("GermanyColdWar") == "GermanyCW" and _level_id("Sinai") == "SinaiMap"
     (out / "hybrid").mkdir()
-    (out / "hybrid" / "Alpha_Town.glb").write_bytes(b"glTF")
+    (out / "hybrid" / "Alpha_Town.glb").write_bytes(glb(b"glTF"))
     assert [p.name for p in _existing(out, m) if p.exists()] == ["Alpha_Town.glb"]
 
 
