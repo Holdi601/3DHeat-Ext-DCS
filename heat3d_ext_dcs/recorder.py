@@ -107,9 +107,10 @@ def recordings_dir(sg: Path) -> Path:
 
 
 def default_out() -> Path:
-    """Where converted missions go: the 3DHeat data folder's recordings (as the other recorders)."""
-    base = os.environ.get("HEAT3D_DATA_DIR") or os.path.join(os.environ.get("LOCALAPPDATA") or str(Path.home()), "3DHeat")
-    return Path(base) / "recordings"
+    """Where converted missions go: the 3DHeat library's own folder for the game (it lists them by itself)."""
+    from .app.paths import converted_dir
+
+    return converted_dir("dcs")
 
 
 def dcs_running() -> bool:

@@ -725,6 +725,12 @@ class ValuesWriter:
         return self.rows
 
 
+def game_out(out) -> Path:
+    """`<out>/dcs`, or `out` itself when it is the game's folder already (the library's `converted/dcs`)."""
+    out = Path(out)
+    return out if out.name == GAME else out / GAME
+
+
 def convert(files: list[Path], out: Path, work: Path | None = None) -> Path:
     """One mission's recording files into `<out>/dcs/<Map>/<name>.3dheat` (out is the 3DHeat data folder's
     telemetry root; the game folder is added here). Returns the container."""
@@ -745,7 +751,7 @@ def convert(files: list[Path], out: Path, work: Path | None = None) -> Path:
     if not name.map:
         name.map = match_name.UNKNOWN_MAP
     stem = str(name)
-    work = Path(work or (Path(out) / GAME / ".work"))
+    work = Path(work or (game_out(out) / ".work"))
     work.mkdir(parents=True, exist_ok=True)
     for old in work.glob(stem + ".*"):
         old.unlink()
@@ -771,4 +777,4 @@ def convert(files: list[Path], out: Path, work: Path | None = None) -> Path:
     info = {"game": GAME, "source": "heat3d-dcs recorder", "converter": {"name": CONVERTER, "version": __version__},
             "match": stem, "map": doc.get("map"), "mode": mode, "started": started,
             "extensions": {"heat3d/dcs-recorder": {"deep": (doc.get("deep") or {}).get("ok"), "rows": n}}}
-    return st.finish(work, stem, info, name, Path(out) / GAME)
+    return st.finish(work, stem, info, name, game_out(out))

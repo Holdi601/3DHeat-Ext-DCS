@@ -61,7 +61,7 @@ heat3d-dcs-maps recorder convert             # every finished mission not conver
 heat3d-dcs-maps recorder convert a-hook.h3r a-export.h3r -o out
 ```
 
-The file goes to `%LOCALAPPDATA%\3DHeat\recordings\dcs\<theatre>\<theatre>_<mission>_<Single-Player|Server|Client>_<date>-<id>.3dheat`.
+The file goes to `%LOCALAPPDATA%\3DHeat\converted\dcs\<theatre>\<theatre>_<mission>_<Single-Player|Server|Client>_<date>-<id>.3dheat`.
 
 ## Rates
 
