@@ -284,6 +284,16 @@ def dds_mip(data: bytes, max_side: int) -> bytes:
     return bytes(hdr) + data[off:off + size(ww, hh)]
 
 
+def resize_bands(im, size: tuple[int, int], resample):
+    """An image resized channel by channel. Pillow weights an RGBA image's colour by its alpha when it resizes,
+    so where alpha is 0 the colour came out black: wrong where alpha is data (masks, gloss, spec)."""
+    from PIL import Image
+
+    if im.mode != "RGBA":
+        return im.resize(size, resample)
+    return Image.merge("RGBA", [band.resize(size, resample) for band in im.split()])
+
+
 def decode(data: bytes, max_side: int = MAX_SIDE):
     """The image as RGBA (a PIL image), its longest side at most `max_side`; None when it cannot be read."""
     from PIL import Image
@@ -300,7 +310,7 @@ def decode(data: bytes, max_side: int = MAX_SIDE):
     im = im.convert("RGBA")
     if max(im.size) > max_side:
         k = max_side / max(im.size)
-        im = im.resize((max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
+        im = resize_bands(im, (max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
     return im
 
 
@@ -562,7 +572,7 @@ class Looks:
                 if max(im.size) > s:
                     from PIL import Image
                     k = s / max(im.size)
-                    im = im.resize((max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
+                    im = resize_bands(im, (max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
                 if alpha_of[t] and np.asarray(im)[..., 3].min() < 250:
                     enc[t] = encode(im, True)
                 else:

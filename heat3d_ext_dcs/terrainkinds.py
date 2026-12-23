@@ -43,7 +43,9 @@ class Kind:
     name: str
     prefix: str  # "props" or "plants"
     family: str  # "buildings", "objects" or "trees"
-    shapes: list  # [(verts float32 (k, 3), faces uint32 (m, 3), colours float32 (k, 3))], finest first
+    #: [(verts float32 (k, 3), faces uint32 (m, 3), colours float32 (k, 3)[, pictures])], finest first; a shape laid
+    #: with pictures has {"uv": (k, 2), "prims": [(first face, faces, picture name or None)]} fourth
+    shapes: list
     labels: list  # "lod0", "lod1", ...
     lod_distances: list  # the distance up to which each shape but the last is drawn
     distance_source: str  # "game" (the theatre's .m5), "default" or "mixed"
@@ -64,9 +66,9 @@ class Kind:
     def nbytes(self) -> int:
         """The bytes its arrays take in a .glb (each array padded to four bytes)."""
         n = 0
-        for v, f, _c in self.shapes:
+        for v, f, _c, *tex in self.shapes:
             idx = 2 if len(v) <= 65535 else 4
-            n += len(v) * 12 + len(v) * 4 + -(-f.size * idx // 4) * 4
+            n += len(v) * 12 + len(v) * 4 + -(-f.size * idx // 4) * 4 + (len(v) * 8 if tex else 0)
         return n + self.count * (40 if self.scale is not None else 28)
 
 
@@ -155,7 +157,7 @@ def stand_in(tree: Model, name: str, box) -> Model:
     top = float(tree.bounds[4])
     want = float(box[4]) if box is not None and np.isfinite(box[4]) and box[4] > 0 else top
     s = float(np.clip(want / top, 0.2, 5.0)) if top > 0 else 1.0
-    levels = [Piece(np.asarray(p.positions, np.float32) * np.float32(s), p.triangles, None, p.colours)
+    levels = [Piece(np.asarray(p.positions, np.float32) * np.float32(s), p.triangles, p.uv, p.colours, p.prims)
               for p in tree.levels]
     return Model(name, levels, [None] * len(levels), list(tree.shaders), tuple(float(v) * s for v in tree.bounds),
                  tree=True, stand_in=tree.name)
@@ -181,7 +183,10 @@ def make_kind(model: Model, positions: np.ndarray, x_axis: np.ndarray, z_axis: n
     for p in model.levels:
         v = np.ascontiguousarray(p.positions, np.float32)
         c = p.colours if p.colours is not None else np.broadcast_to(np.asarray(colour, np.float32), (len(v), 3))
-        shapes.append((v, np.ascontiguousarray(p.triangles, np.uint32), np.asarray(c, np.float32)))
+        shape = (v, np.ascontiguousarray(p.triangles, np.uint32), np.asarray(c, np.float32))
+        if p.prims and p.uv is not None and len(p.uv) == len(v):
+            shape += ({"uv": np.asarray(p.uv, np.float32), "prims": list(p.prims)},)
+        shapes.append(shape)
     dists, source = lod_distances(model)
     rot = rotations(x_axis, z_axis)
     # The tallest top: the model's box corners turned by each placement's rotation (its y row).

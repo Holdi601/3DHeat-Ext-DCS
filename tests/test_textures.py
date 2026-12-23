@@ -244,3 +244,14 @@ def test_textures_beside_the_models_in_shapes_are_found(tmp_path):
     index = textures.TextureIndex(tmp_path)
     got = index.find("plane_pilot_01", textures.module_of(mod / "Shapes" / "plane_pilot.edm"))
     assert got is not None and got.member == "Plane_Pilot_01.dds"
+
+
+def test_shrinking_keeps_colour_where_alpha_is_zero():
+    # Alpha here is data (spec or a mask), not opacity: Pillow alone would weight the colour by it and turn it black.
+    rgba = np.zeros((64, 64, 4), np.uint8)
+    rgba[..., 0], rgba[..., 1], rgba[..., 2] = 200, 120, 40
+    dds = io.BytesIO()
+    Image.fromarray(rgba).save(dds, format="DDS")
+    small = np.asarray(textures.decode(dds.getvalue(), 16))
+    assert small.shape == (16, 16, 4) and small[..., 3].max() == 0
+    assert np.abs(small[..., :3].astype(int) - [200, 120, 40]).max() <= 1

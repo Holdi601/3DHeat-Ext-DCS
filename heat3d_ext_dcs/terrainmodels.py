@@ -76,6 +76,9 @@ class Piece:
     triangles: np.ndarray  # uint32 m x 3
     uv: np.ndarray | None = None  # float32 n x 2, where the set has diffuse texture coordinates
     colours: np.ndarray | None = None  # float32 n x 3, where the level's parts have colours of their own (trees)
+    #: Runs of triangles drawn with a picture: (first triangle, triangles, picture name in `Library.pictures`), with
+    #: `uv` for every vertex; None when the level is drawn in its colours alone.
+    prims: list | None = None
 
 
 @dataclass
@@ -303,7 +306,11 @@ def merge(pieces: list[Piece], colours: list[tuple] | None = None) -> Piece:
         if colours is not None:
             cols.append(np.broadcast_to(np.asarray(colours[i], np.float32), (len(p.positions), 3)))
         at += len(p.positions)
-    return Piece(np.concatenate(pos), np.concatenate(tri).astype(np.uint32),
+    uv = None
+    if any(p.uv is not None and len(p.uv) == len(p.positions) for p in pieces):
+        uv = np.concatenate([np.asarray(p.uv, np.float32) if p.uv is not None and len(p.uv) == len(p.positions)
+                             else np.zeros((len(p.positions), 2), np.float32) for p in pieces])
+    return Piece(np.concatenate(pos), np.concatenate(tri).astype(np.uint32), uv,
                  colours=np.concatenate(cols).astype(np.float32) if cols else None)
 
 
@@ -443,6 +450,141 @@ class Textures:
         return self._images[hit]
 
 
+#: The pictures a level draws its models with: at most this many pixels a side (a building set's facade atlas
+#: holds hundreds of houses, so it keeps more than a tree's leaf atlas needs).
+PICTURE_SIDE = 2048
+TREE_PICTURE_SIDE = 512
+
+
+def picture(textures: "Textures", name: str, near: Path | None, side: int) -> np.ndarray | None:
+    """A texture as uint8 RGBA (h, w, 4), at most `side` pixels a side; None when not found or not readable."""
+    if not name:
+        return None
+    hit = textures._find(name, near)
+    if hit is None:
+        return None
+    key = ("picture", hit, side)
+    if key not in textures._images:
+        import zipfile
+
+        from . import textures as tx
+
+        im = None
+        try:
+            with zipfile.ZipFile(hit[0]) as f:
+                im = tx.decode(f.read(hit[1]), side)
+        except (OSError, zipfile.BadZipFile, ValueError, NotImplementedError):
+            im = None
+        textures._images[key] = None if im is None else np.asarray(im.convert("RGBA"), np.uint8)
+    return textures._images[key]
+
+
+def facade(fine: Piece, coarse: Piece, size: float) -> Piece:
+    """`fine` (a level drawn in the game with tiled detail textures, which are not read) laid with the picture of
+    `coarse` (its own baked look): each triangle takes the coarse triangle that faces the same way and lies
+    nearest, and its corners that triangle's picture where they fall on its plane. Corners are not shared, so
+    one wall does not drag the next one's picture round a corner. Returns the new piece (prims as `coarse`'s)."""
+    pf = np.asarray(fine.positions, np.float64)
+    ff = np.asarray(fine.triangles, np.int64)
+    pc = np.asarray(coarse.positions, np.float64)
+    fc = np.asarray(coarse.triangles, np.int64)
+    a, b, c = pc[fc[:, 0]], pc[fc[:, 1]], pc[fc[:, 2]]
+    nc = np.cross(b - a, c - a)
+    area_c = np.linalg.norm(nc, axis=1)
+    keep = area_c > 1e-9
+    nc = np.where(keep[:, None], nc / np.maximum(area_c, 1e-12)[:, None], 0.0)
+    cc = (a + b + c) / 3
+    fa, fb, fcn = pf[ff[:, 0]], pf[ff[:, 1]], pf[ff[:, 2]]
+    nf = np.cross(fb - fa, fcn - fa)
+    nf /= np.maximum(np.linalg.norm(nf, axis=1, keepdims=True), 1e-12)
+    cf = (fa + fb + fcn) / 3
+    pick = np.empty(len(ff), np.int64)
+    step = max(1, 2_000_000 // max(len(fc), 1))
+    for i in range(0, len(ff), step):
+        # Distance from the fine triangle's centre to the coarse triangle's plane and centre, and a penalty of the
+        # model's size for facing another way.
+        rel = cf[i:i + step, None, :] - cc[None, :, :]
+        plane = np.abs((rel * nc[None]).sum(2))
+        d = plane + 0.25 * np.linalg.norm(rel, axis=2) + size * (1 - (nf[i:i + step, None, :] * nc[None]).sum(2))
+        d[:, ~keep] = np.inf
+        pick[i:i + step] = d.argmin(1)
+    # Each corner's barycentric place on the picked triangle's plane, clamped into it.
+    corners = pf[ff].reshape(-1, 3)
+    t = np.repeat(pick, 3)
+    A, B, C = a[t], b[t], c[t]
+    v0, v1, v2 = B - A, C - A, corners - A
+    d00, d01, d11 = (v0 * v0).sum(1), (v0 * v1).sum(1), (v1 * v1).sum(1)
+    d20, d21 = (v2 * v0).sum(1), (v2 * v1).sum(1)
+    den = np.where(np.abs(d00 * d11 - d01 * d01) > 1e-18, d00 * d11 - d01 * d01, 1.0)
+    w1 = np.clip((d11 * d20 - d01 * d21) / den, 0.0, 1.0)
+    w2 = np.clip((d00 * d21 - d01 * d20) / den, 0.0, 1.0)
+    tot = w1 + w2
+    over = tot > 1
+    tot = np.where(over, tot, 1.0)
+    w1, w2 = np.where(over, w1 / tot, w1), np.where(over, w2 / tot, w2)
+    w0 = 1 - w1 - w2
+    uvc = np.asarray(coarse.uv, np.float64)
+    uv = uvc[fc[t, 0]] * w0[:, None] + uvc[fc[t, 1]] * w1[:, None] + uvc[fc[t, 2]] * w2[:, None]
+    cols = None
+    if fine.colours is not None:
+        cols = np.asarray(fine.colours, np.float32)[ff.reshape(-1)]
+    out = Piece(corners.astype(np.float32), np.arange(len(corners), dtype=np.uint32).reshape(-1, 3),
+                uv.astype(np.float32), cols)
+    # The coarse level's runs, by the run each picked triangle is in.
+    runs = coarse.prims or []
+    of = np.full(len(fc), -1, np.int64)
+    for k, (f0, n, _key) in enumerate(runs):
+        of[f0:f0 + n] = k
+    order = np.argsort(of[pick], kind="stable")
+    out.triangles = out.triangles[order]
+    prims, at = [], 0
+    for k, (_f0, _n, key) in enumerate(runs):
+        n = int((of[pick] == k).sum())
+        if n:
+            prims.append((at, n, key))
+            at += n
+    if at < len(ff):
+        prims.append((at, len(ff) - at, None))
+    out.prims = prims
+    return out
+
+
+def picture_levels(model: Model, textures: "Textures", near: Path | None, pictures: dict) -> int:
+    """Lay the model's levels with their own pictures (`Piece.prims`, `pictures` collects them by name): a tree's
+    leaves and bark their atlases (cut out by their alpha), a level with a diffuse texture that texture, and a
+    building's finest levels (tiled detail textures in the game) the picture of its nearest coarser level that has
+    one (`facade`). Returns the levels that got a picture."""
+    if not model.sources or model.stand_in:
+        return 0
+    got = 0
+    side = TREE_PICTURE_SIDE if model.tree else PICTURE_SIDE
+    for i, recs in enumerate(model.sources):
+        piece = model.levels[i]
+        runs, at = [], 0
+        for r in recs if model.tree else recs[:1]:
+            n = int(len(r.piece.triangles))
+            name = str(r.properties.get("diffuseTexture", "")).lower()
+            img = picture(textures, name, near, side) if r.piece.uv is not None else None
+            if img is not None:
+                # A tree's leaves cut out by their alpha; another model's alpha is something else (gloss, light).
+                pictures.setdefault(name, img if model.tree else np.ascontiguousarray(img[:, :, :3]))
+                runs.append((at, n, name))
+            else:
+                runs.append((at, n, None))
+            at += n
+        if any(k is not None for _a, _n, k in runs) and piece.uv is not None and len(piece.uv) == len(piece.positions):
+            piece.prims = runs
+            got += 1
+    if not model.tree:
+        lo, hi = np.asarray(model.bounds[:3]), np.asarray(model.bounds[3:])
+        size = max(float(np.linalg.norm(hi - lo)), 1.0)
+        for i in range(len(model.levels) - 2, -1, -1):
+            if model.levels[i].prims is None and model.levels[i + 1].prims is not None:
+                model.levels[i] = facade(model.levels[i], model.levels[i + 1], size)
+                got += 1
+    return got
+
+
 def sample(img: np.ndarray, uv: np.ndarray) -> np.ndarray:
     """The texel under each texture coordinate (repeating), RGB (n, 3)."""
     h, w = img.shape[:2]
@@ -546,6 +688,8 @@ class Library:
         self.files = files if files is not None else model_files(theatre)
         self.textures = Textures(theatre) if colours else None
         self.painted = 0  # levels coloured from a texture
+        self.pictures: dict[str, np.ndarray] = {}  # the pictures the models' levels are laid with, by name
+        self.pictured = 0  # levels laid with a picture
         self._where: dict[str, Path] | None = None
         self._got: dict[str, Model | None] = {}
         self.errors: dict[str, str] = {}
@@ -582,6 +726,7 @@ class Library:
                 if self.textures is not None:
                     for m in got.values():
                         self.painted += paint(m, self.textures, f)
+                        self.pictured += picture_levels(m, self.textures, f, self.pictures)
             except (RefError, OSError, struct.error) as e:
                 self.errors[f.name] = f"{type(e).__name__}: {e}"
                 got = {}

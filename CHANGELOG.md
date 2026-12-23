@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
 
+## 0.17.0
+
+- Levels: the theatre's models in their own pictures. Each level of a model with a diffuse texture is written with
+  it (one glTF primitive per texture), trees' leaves and far cards with their atlases cut out by alpha (drawn from
+  both sides). A building's finest levels, which the game draws with tiled detail textures this reader does not
+  rebuild, are laid with the baked picture of the building's next coarser level: each triangle takes the coarse
+  wall facing the same way nearest to it. Before, every model was drawn in vertex colours.
+- Shrunk textures keep their colour where alpha is 0 or low: each channel is resized on its own (Pillow
+  weights an RGBA picture's colour by its alpha, which darkened textures that keep spec or a mask there).
 - An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
   file already in the levels folder as `changed`, so the program offers to extract it again.

@@ -183,6 +183,67 @@ def test_colours_from_the_models_own_textures(tmp_path):
     assert plain.levels[0].colours is None
 
 
+def test_models_laid_with_their_own_pictures(tmp_path):
+    import zipfile
+
+    theatre = tmp_path / "T"
+    (theatre / "Models" / "Set").mkdir(parents=True)
+    (theatre / "SurfaceDetails").mkdir()
+    (theatre / "vfstextures").mkdir()
+    recs = _house_recs()
+    recs[0].uv = np.array([[0.25, 0.5]] * 4 + [[0.75, 0.5]] * 4)
+    sr.write_ref(theatre / "Models" / "Set" / "Set.ref", recs)
+    img = np.zeros((8, 8, 4), np.uint8)
+    img[:, :4] = (200, 40, 40, 30)  # alpha means something else on a building: it stays opaque
+    img[:, 4:] = (40, 40, 200, 30)
+    with zipfile.ZipFile(theatre / "Models" / "Set" / "Set.texture.zip", "w") as z:
+        z.writestr("set.lod.tif.dds", _png(img))
+    trees = _tree_recs()
+    for r in trees:
+        r.uv = np.full((len(r.positions), 2), 0.25)
+    sr.write_ref(theatre / "SurfaceDetails" / "European_Beech.ref", trees)
+    leaf = np.zeros((4, 4, 4), np.uint8)
+    leaf[:2] = (30, 120, 30, 255)  # the rest see-through: cut out
+    with zipfile.ZipFile(theatre / "vfstextures" / "TreesSummer.zip", "w") as z:
+        z.writestr("atlas_beech.tif.dds", _png(leaf))
+    lib = tm.Library(theatre)
+    models = lib.load(["home2_b", "european_beech"])
+    house, beech = models["home2_b"], models["european_beech"]
+    # The coarse level its own texture; the finest (tiled detail textures in the game) laid with that picture,
+    # every triangle on its own corners, each corner where it falls on the coarse level's nearest wall.
+    assert house.levels[1].prims == [(0, 12, "set.lod.tif")]
+    fine = house.levels[0]
+    assert fine.prims == [(0, 24, "set.lod.tif")]
+    assert len(fine.positions) == 3 * len(fine.triangles) and len(fine.uv) == len(fine.positions)
+    assert set(np.round(fine.uv[:, 0], 3)) <= {0.25, 0.75} and np.allclose(fine.uv[:, 1], 0.5)
+    # A tree level: the leaves their atlas, the bark (no summer texture) its colour.
+    lv0 = beech.levels[0]
+    keys = [k for _a, _n, k in lv0.prims]
+    assert "atlas_beech.tif" in keys and None in keys
+    assert sum(n for _a, n, _k in lv0.prims) == len(lv0.triangles)
+    assert lib.pictures["set.lod.tif"].shape[2] == 3 and lib.pictures["atlas_beech.tif"].shape[2] == 4
+    # Written: one primitive per run, the leaves a PNG cut out from both sides, the house a JPEG.
+    kh = tk.make_kind(house, np.zeros((1, 3)), np.array([[1.0, 0, 0]]), np.array([[0, 0, 1.0]]))
+    kb = tk.make_kind(beech, np.zeros((1, 3)), np.array([[1.0, 0, 0]]), np.array([[0, 0, 1.0]]))
+    path = tmp_path / "k.glb"
+    glb.write(path, [], images=[(b"ground", "image/png")], kinds=[kh, kb], level="L", pictures=lib.pictures)
+    doc, _ = glb.read(path)
+    nodes = {n["name"]: n for n in doc["nodes"]}
+    mats = doc["materials"]
+    assert mats[0]["name"] == "ground colour 0" and mats[0]["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0
+    leaves = [p for p in doc["meshes"][nodes["plants:L european_beech"]["mesh"]]["primitives"] if "material" in p]
+    assert leaves and all("TEXCOORD_0" in p["attributes"] for p in leaves)
+    m = mats[leaves[0]["material"]]
+    assert m["alphaMode"] == "MASK" and m["doubleSided"]
+    src = doc["textures"][m["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]
+    assert doc["images"][src]["mimeType"] == "image/png"
+    house_prim = doc["meshes"][nodes["props:L home2_b"]["mesh"]]["primitives"][0]
+    hm = mats[house_prim["material"]]
+    assert "alphaMode" not in hm
+    src = doc["textures"][hm["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]
+    assert doc["images"][src]["mimeType"] == "image/jpeg" and len(doc["images"]) == 3
+
+
 def test_rotations_are_exact_and_upright():
     h = np.radians([0.0, 90.0, 30.0])
     x = np.stack([np.cos(h), np.zeros(3), np.sin(h)], 1)

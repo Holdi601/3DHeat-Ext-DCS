@@ -190,7 +190,7 @@ def cmd_level(args) -> int:
             ground_colour = landcolour.colour_ground(level, lc)
             getattr(lc, "close", lambda: None)()
     size = glb.write(path, parts, images=[ground_colour["image"]] if ground_colour else None, kinds=kinds,
-                     level=name)
+                     level=name, pictures=objects["pictures"] if objects else None)
 
     places = []
     on_land = 0
@@ -338,7 +338,7 @@ def _objects(t, region: Region | None, trees: bool) -> dict:
             missing[names[m]] += c
     return {"kinds": kinds, "placed": len(inst), "drawn": int(drawn.sum()),
             "modelled": {m for m in placed if names[m].lower() in models},
-            "missing": missing, "errors": dict(lib.errors)}
+            "missing": missing, "errors": dict(lib.errors), "pictures": lib.pictures, "pictured": lib.pictured}
 
 
 def _tree_sizes(kinds) -> dict:
