@@ -3,6 +3,10 @@
 
 ## 0.17.0
 
+- Every conversion checks itself: are the units there, inside the map, moving at a plausible speed,
+  for the whole length, with their kills? The answer, `good` or `incomplete` with the reason, is in the
+  table's footer (`heat3d_check`), in the match document (`selfCheck.check`) and on one `HEAT3D_CHECK` line per file
+  (https://github.com/Holdi601/3DHeat/blob/main/docs/converters.md#the-verdict).
 - Levels: the theatre's models in their own pictures. Each level of a model with a diffuse texture is written with
   it (one glTF primitive per texture), trees' leaves and far cards with their atlases cut out by alpha (drawn from
   both sides). A building's finest levels, which the game draws with tiled detail textures this reader does not

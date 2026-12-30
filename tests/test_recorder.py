@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from heat3d_ext_dcs import recconvert, recorder
+from heat3d_ext_dcs import heat3d_check, recconvert, recorder
 
 pytest.importorskip("pyarrow")
 
@@ -140,6 +140,8 @@ def test_conversion_makes_one_match_with_every_unit_event_and_state(tmp_path, mo
     out = tmp_path / "out"
     path = recconvert.convert(ss[0].files, out)
     assert path.suffix == ".3dheat" and path.parent.parent.name == "dcs" and path.parent.name == "Caucasus"
+    verdict = heat3d_check.read(path)  # is the recording whole?
+    assert verdict["game"] == "dcs" and {c["id"]: c["ok"] for c in verdict["checks"]}["people"] is True
     assert path.name.startswith("Caucasus_Test-mission_Single-Player_")
     with zipfile.ZipFile(path) as z:
         man = json.loads(z.read("manifest.json"))
