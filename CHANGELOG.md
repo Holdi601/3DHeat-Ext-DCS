@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Recorder: near misses. Every shell, rocket, bomb and missile that passed close to a unit of another side, or came
+  down beside it, gives a `nearmiss` row at that unit: how far, on which side, over, under, short or beside, from whom
+  (docs/recorder.md).
+- Recorder: a unit's first row says what it is. The recorder writes a place before the object's name, type and side,
+  so the first row of every object had none of them - for a unit that never moves, all its rows.
 
 ## 0.17.0
 

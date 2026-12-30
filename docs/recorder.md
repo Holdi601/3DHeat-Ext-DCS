@@ -109,7 +109,24 @@ Events: `spawn`, `despawn`, `end`, `launch`, `hit` (at the shooter) and `hit_tak
 life went down; who and what hit it last, within 3 s), `repair`, `death`, `kill`, `crash`, `eject`, `pilot_death`,
 `takeoff`, `landing`, `touchdown`, `burst_start`, `burst_end`, `target_detected`, `target_lost`, `state` (an on/off
 value, a word, a whole number or a draw argument past half way changed: `Detail` says which, from and to), and every
-other world event under its own name.
+other world event under its own name. And `nearmiss`, at each unit a weapon narrowly missed.
+
+### Near misses
+
+DCS tells who was hit, not who was narrowly missed. The conversion works that out: the path of every shell, rocket, bomb
+and missile the recorder saw, against every unit of another side where that unit was at the same moment. A `nearmiss`
+row stands at the unit missed and says by how much (`missDistance`, metres from its box), on which side
+(`missRight`, `missUp`, `missFwd`), what kind (`missKind`: `beside`, `over`, `under`, `short`, or `cover` where
+something else was hit first), who fired (`other`) and with what (`WeaponName`); shells and bullets within 50 m, the rest
+within 200 m. [All the columns](https://github.com/Holdi601/3DHeat/blob/main/docs/near-misses.md). What to know:
+
+- Everything in these rows is worked out, never told by DCS (`Inferred` is `inferred`). `missCalc` 1: also the weapon's
+  end is, because it was gone between two samples.
+- They are exact to about 5 m: the path is joined straight between samples, and a unit's box follows from its kind
+  (aircraft, helicopter, vehicle, person, ship), not from its model.
+- A unit DCS reported hit within half a second is no near miss. A weapon with no side and no known launcher gives no rows.
+- `selfCheck.aim` in the match document counts the shots, the near misses by kind, and the paths that went through a
+  unit's box without a hit reported (`through`).
 
 Beside the table, in the same file:
 

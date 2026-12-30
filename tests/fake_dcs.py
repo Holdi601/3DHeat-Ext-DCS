@@ -100,7 +100,7 @@ function LoGetWorldObjects(kind)
   local l = {}
   for id, p in pairs(src) do
     if kind == 'ballistic' then
-      l[id] = { Name = 'Missile-X', Type = { level1 = 4, level2 = 4, level3 = 7, level4 = 1 }, LatLongAlt = { Lat = p.lat, Long = p.lon, Alt = p.alt }, Heading = p.hdg, Pitch = 0, Bank = 0, Position = { x = 0, y = p.alt, z = 0 }, Coalition = 'Enemies', CoalitionID = 1, Country = 0, Flags = { Born = true } }
+      l[id] = { Name = p.shell and 'Shell-X' or 'Missile-X', Type = { level1 = 4, level2 = p.shell and 6 or 4, level3 = 7, level4 = 1 }, LatLongAlt = { Lat = p.lat, Long = p.lon, Alt = p.alt }, Heading = p.hdg, Pitch = 0, Bank = 0, Position = { x = 0, y = p.alt, z = 0 }, Coalition = 'Enemies', CoalitionID = 1, Country = 0, Flags = { Born = true } }
     elseif not p.dead then
       l[id] = { Name = names[id], Type = level[id], LatLongAlt = { Lat = p.lat, Long = p.lon, Alt = p.alt }, Heading = p.hdg, Pitch = 0.05, Bank = 0.1,
         Position = { x = -280000 + id, y = p.alt, z = 640000 + id }, Coalition = coal[id] == 1 and 'Enemies' or 'Allies', CoalitionID = coal[id],

@@ -30,6 +30,7 @@ What comes out (simtable.py: the viewer's Tacview table, docs/data-formats.md):
 from __future__ import annotations
 
 import heapq
+import itertools
 import json
 import math
 import re
@@ -42,6 +43,7 @@ from typing import Iterator
 from . import __version__
 from . import match_name
 from . import simtable as st
+from .heat3d_simnear import TableNear
 
 RAD = 180.0 / math.pi
 GAME = "dcs"
@@ -265,6 +267,27 @@ class Obj:
     last_t: float = math.nan
 
 
+def named_first(lines: Iterator[Line]) -> Iterator[Line]:
+    """
+    The lines with what an object is (`o`, `bo`) before its place (`w`, `b`) of the same moment. The recorder writes the
+    place first; a unit that never moves has only that one, and its rows would never say what it is.
+    """
+    for _, same in itertools.groupby(lines, key=lambda ln: ln.t):
+        batch = list(same)
+        about = {str(ln.id): ln for ln in reversed(batch) if ln.kind in ("o", "bo")}
+        if not about:
+            yield from batch
+            continue
+        told: set[int] = set()
+        for ln in batch:
+            first = about.pop(str(ln.id), None) if ln.kind in ("w", "b") else None
+            if first is not None and id(first) not in told:
+                told.add(id(first))
+                yield first
+            if id(ln) not in told:
+                yield ln
+
+
 class Converter:
     """Reads one mission's lines once (`rows()`, `values()`, `events()` and the document collect as they go)."""
 
@@ -290,6 +313,8 @@ class Converter:
         self.proj_dcs = None   # DCS x/z -> lat/lon
         self._fit: list = []
         self.counts: dict[str, int] = {}
+        self.near = TableNear()
+        self.recording = ""
 
     # -------------------------------------------------------------- places and time
 
@@ -412,9 +437,17 @@ class Converter:
     # -------------------------------------------------------------- one pass over the lines
 
     def rows(self) -> Iterator[dict]:
-        """Every row of the table, in time order. Side tables and the document fill as it goes."""
+        """Every row of the table: the recording's own, and at each unit narrowly missed by a weapon's path a `nearmiss`
+        row (heat3d_simnear.py), worked out from the places both were recorded at."""
+        for row in self._recorded():
+            yield row
+            yield from self.near.see(row)
+        yield from self.near.finish()
+
+    def _recorded(self) -> Iterator[dict]:
+        """Every recorded row, in time order. Side tables and the document fill as it goes."""
         self.recording = f"DCS {self.hook.get('mission') or ''} {self.hook.get('os_date') or self.export.get('os_date') or ''}".strip()
-        for ln in merged(self.files):
+        for ln in named_first(merged(self.files)):
             self.counts[ln.kind] = self.counts.get(ln.kind, 0) + 1
             if self.t0 is None and not math.isnan(ln.t) and ln.kind == "hello":
                 self.t0 = ln.t
@@ -665,7 +698,7 @@ class Converter:
             "inventory": self.doc["inventory"], "options": self.doc.get("options"), "description": self.doc.get("description"),
             "env": self.doc.get("env"), "time": self.doc.get("time"), "missionTable": mission,
             "date": (m or {}).get("date") if isinstance(m, dict) else None,
-            "files": [p.name for p in self.files],
+            "files": [p.name for p in self.files], "selfCheck": {"aim": self.near.check()},
         }
 
 

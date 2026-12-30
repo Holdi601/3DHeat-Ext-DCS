@@ -77,7 +77,7 @@ def test_config_round_trip_and_presets(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ the Lua in a made-up DCS
 
 
-def _fly(tmp_path, monkeypatch, frames=300):
+def _fly(tmp_path, monkeypatch, frames=300, shells=False):
     pytest.importorskip("lupa")
     from fake_dcs import FakeDCS
 
@@ -99,6 +99,8 @@ def _fly(tmp_path, monkeypatch, frames=300):
             lua_s.execute("W[900].dead = true"
                           " world.onEvent({ id = world.event.S_EVENT_HIT, time = MT(), initiator = obj(Unit, 103), target = obj(Unit, 101), weapon = obj(Weapon, 900), weapon_name = 'Missile-X' })"
                           " U[101].life = 12 SEEN = true FLAGS['5'] = 1")
+        if shells and 80 <= i <= 95:  # a Red shell flies east past the Blue tank, 5 m north of it and 1 m over its foot
+            lua_e.execute("BALL[901] = nil" if i == 95 else f"BALL[901] = {{ lat = 42.11 + 5 / 111100, lon = 42.12 + {i - 87} * 0.0002, alt = 21, hdg = 1.57, shell = true }}")
         if i == 200:  # the tank is destroyed and leaves
             lua_s.execute("world.onEvent({ id = world.event.S_EVENT_DEAD, time = MT(), initiator = obj(Unit, 102) }) U[102].dead = true")
             lua_e.execute("P[102].dead = true")
@@ -184,6 +186,25 @@ def test_conversion_makes_one_match_with_every_unit_event_and_state(tmp_path, mo
     assert doc["descs"]["Unit:Fighter-A"]["life"] == 20
     raw = pq.read_table(tdir / roles["raw"])
     assert raw.num_rows >= 500 and set(raw.column("file").to_pylist()) == {"hook", "export"}
+
+
+def test_a_shell_past_the_tank_is_a_near_miss(tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    sg = _fly(tmp_path, monkeypatch, shells=True)
+    path = recconvert.convert(recconvert.sessions(sg / "3DHeat" / "recordings")[0].files, tmp_path / "out")
+    with zipfile.ZipFile(path) as z:
+        roles = json.loads(z.read("manifest.json"))["roles"]
+        z.extractall(tmp_path / "x")
+    rows = pq.read_table(tmp_path / "x" / roles["table"]).to_pylist()
+    # What an object is, is known from its first row on: a unit that never moves has only that one.
+    assert all(r["Type"] and r["Coalition"] for r in rows if r["Object"] in ("102", "901"))
+    near = [r for r in rows if r["Event"] == "nearmiss"]
+    (r,) = [r for r in near if r["Object"] == "102"]
+    assert r["Weapon"] == "901" and r["Coalition"] == "Blue" and r["Inferred"] == "inferred" and r["missRole"] == "target"
+    assert r["missKind"] == "beside" and 1.0 < r["missDistance"] < 5.0 and r["missCalc"] == 0 and r["fromX"] < r["X"]
+    aim = json.loads((tmp_path / "x" / roles["match"]).read_text(encoding="utf-8"))["selfCheck"]["aim"]
+    assert aim["nearMisses"] == len(near) and aim["nearAccuracy"] == 5.0
 
 
 def test_sessions_pair_hook_and_export_files_by_time(tmp_path):
