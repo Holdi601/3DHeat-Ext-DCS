@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from heat3d_ext_dcs import adaptive
+from heat3d_ext_dcs import adaptive, level
 from heat3d_ext_dcs.level import CLASSES
 
 
@@ -128,6 +128,36 @@ def test_land_and_sea_meet_at_the_same_shore():
     shore = {(float(x), float(z)) for x, z in sea[sea[:, 2] > 2400][:, [0, 2]]}
     assert shore and shore <= {(float(x), float(z)) for x, z in land[:, [0, 2]]}
     assert land[:, 2].min() >= 2400
+
+
+def _river():
+    """Flat land at 8 m and a river 600 m wide in a bed at -1 m, marked like the sea (the Nile in Sinai)."""
+    t = tile(0, 0, n=60)
+    mid = t.p[t.tri].mean(1)
+    t.kinds = ((mid[:, 2] > 3000) & (mid[:, 2] < 3600)).astype(np.uint32)
+    t.p[(t.p[:, 2] > 3000) & (t.p[:, 2] < 3600), 1] = -1.0
+    return t
+
+
+def test_a_river_lies_as_high_as_its_banks_and_does_not_pull_them_down():
+    # Laid at sea level it pulled the Nile's banks down by up to 20 m (2026-12-31).
+    _, lv, _ = _level([_river()], 0.1)
+    assert lv.classes["inland water"] > 0 and "sea" not in lv.classes
+    for q in lv.ground + lv.water:
+        assert np.abs(q.positions[:, 1] - 8.0).max() < 0.05
+
+
+def test_the_plain_grid_lays_a_river_the_same_way(monkeypatch):
+    monkeypatch.setattr(level, "classify", lambda surface, t, tri: t.cls)
+    for cell in (0.0, 250.0):
+        lv = level.build(Surface([_river()]), "T", cell=cell)
+        assert np.abs(lv.water[0].positions[:, 1] - 8.0).max() < 0.05
+
+
+def test_a_shore_at_sea_level_leaves_the_sea_at_zero():
+    t = tile(0, 0, sea_below=2500.0)
+    high = level.water_level(t.p, t.tri, t.kinds.astype(bool))
+    assert not high.any()
 
 
 def test_a_budget_nothing_exceeds_keeps_the_smallest_blocks():

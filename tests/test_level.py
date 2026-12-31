@@ -27,7 +27,8 @@ def test_ground_water_and_classes(surface):
     assert road.colour == COLOURS["road"]
     # The road runs along z = 2000..2100 of the first tile.
     assert road.positions[:, 2].min() == 2000.0 and road.positions[:, 2].max() == 2100.0
-    assert len(lv.water) == 1 and np.all(lv.water[0].positions[:, 1] == 0.0)
+    # The made-up water's banks stand at 5 m, so it is a lake: as high as its banks.
+    assert len(lv.water) == 1 and np.all(lv.water[0].positions[:, 1] == 5.0)
     # No sea triangle is ground: nothing below 0 m.
     assert min(p.positions[:, 1].min() for p in lv.ground) >= 0.0
 

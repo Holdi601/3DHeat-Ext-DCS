@@ -9,8 +9,9 @@ A theatre's ground as a 3DHeat level: `ground:<Level>`, `water:<Level>`.
   on two theatres: all of them match), so a triangle takes the class of the
   overlay that draws it; where several do, the order above decides (a road
   through a forest is road).
-- **Water** is every triangle the game marks as under the sea, laid flat at
-  sea level (y = 0). The sea floor itself is left out unless `seabed` is
+- **Water** is every triangle the game marks as under water, laid flat at
+  sea level (y = 0); a river or lake whose banks stand higher (the Nile in
+  Sinai, the Tigris in Iraq) lies as high as its banks (`water_level`). The sea floor itself is left out unless `seabed` is
   asked for; then it is ground too, in its own colour.
 
 `cell` (metres) thins the mesh by vertex clustering: every vertex in a cell of
@@ -61,6 +62,8 @@ COLOURS = {
     "seabed": (0.33, 0.43, 0.53),
 }
 SEA = 1  # TRITYPE bit: under the sea
+#: A bank this high (m) is a river's or a lake's: the sea's own shores stand at 0.
+INLAND = 1.0
 
 
 @dataclass
@@ -164,6 +167,28 @@ def classify(surface: Surface5, tile: Tile, tri: np.ndarray) -> np.ndarray:
     return cls
 
 
+def water_level(positions: np.ndarray, tri: np.ndarray, sea: np.ndarray) -> np.ndarray:
+    """Per vertex the height of the water over it: 0 for the sea, the nearest bank's height for a river or a lake that the
+    game marks like the sea although its banks stand higher. `sea`: which triangles are marked."""
+    n = len(positions)
+    out = np.zeros(n)
+    wet, land = np.zeros(n, bool), np.zeros(n, bool)
+    wet[tri[sea].ravel()] = True
+    land[tri[~sea].ravel()] = True
+    bank = np.flatnonzero(wet & land)
+    if not (positions[bank, 1] > INLAND).any():
+        return out
+    y = np.where(positions[bank, 1] > INLAND, positions[bank, 1], 0.0)
+    out[bank] = y
+    open_ = np.flatnonzero(wet & ~land)
+    pick = slice(None, None, len(bank) // 4000 + 1)
+    at, y = positions[bank][pick][:, [0, 2]], y[pick]
+    for lo in range(0, len(open_), 2000):
+        q = positions[open_[lo:lo + 2000]][:, [0, 2]]
+        out[open_[lo:lo + 2000]] = y[((q[:, None] - at[None]) ** 2).sum(2).argmin(1)]
+    return out
+
+
 def _compact(positions: np.ndarray, tri: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     used, inverse = np.unique(tri.ravel(), return_inverse=True)
     return positions[used], inverse.reshape(-1, 3)
@@ -227,9 +252,9 @@ def build(
             gc.append(cls[ground])
             gn += len(q)
         if water and (inside & sea).any():
-            q, t = _compact(p, tri[inside & sea])
-            q = q.copy()
-            q[:, 1] = 0.0
+            flat = p.copy()
+            flat[:, 1] = water_level(p, tri, sea)
+            q, t = _compact(flat, tri[inside & sea])
             wp.append(q)
             wt.append(t + wn)
             wn += len(q)
@@ -252,7 +277,6 @@ def build(
         pos, tri = np.concatenate(wp), np.concatenate(wt)
         if cell > 0:
             pos, tri, _ = cluster(pos, tri, cell)
-            pos[:, 1] = 0.0
         q, t = _compact(pos, tri)
         level.water.append(Primitive(q.astype(np.float32), t.astype(np.uint32), None, "sea"))
         level.classes["sea"] = len(t)

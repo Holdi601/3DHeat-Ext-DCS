@@ -9,6 +9,8 @@
 - `level --max-gb`: a whole big theatre in a size that loads (docs/level.md). Airfields keep the game's own triangles,
   mountains, shores and towns stay fine, flat desert is thinned; buildings and big things first, then what is near an
   airfield. The program uses it for the theatres it used to thin to 50 m everywhere.
+- Rivers and lakes on Sinai and Iraq lie as high as their banks. The game marks them like the sea, so the Nile and the
+  Tigris were drawn at sea level, up to 60 m below the land.
 - A whole theatre's model pictures are made small enough to leave the ground's picture its own size in the viewer.
 
 ## 0.17.0

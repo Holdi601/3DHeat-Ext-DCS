@@ -13,7 +13,8 @@ one.
 - The line where two kinds of ground meet (a shore, the edge of a road, a town or inland water) counts as an upright
   plane, so the line stays where it is (`EDGE`).
 - Airfields (their taxiway files' boxes, `MARGIN` metres around) and runways keep the game's own triangles.
-- The land and the flat sea share their blocks, so the shore of one is the shore of the other.
+- The land and the flat sea share their blocks, so the shore of one is the shore of the other. A river or a lake lies
+  as high as its banks (`level.water_level`): laid at sea level it would pull the banks down with it.
 
 Two passes over the tiles, a few neighbouring ones (`BATCH`) in memory at a time: `measure` (how far off every block
 is), then `build`.
@@ -25,7 +26,7 @@ from typing import Callable, Iterable
 
 import numpy as np
 
-from .level import CLASSES, COLOURS, SEA, Level, Primitive, Region, classify
+from .level import CLASSES, COLOURS, SEA, Level, Primitive, Region, classify, water_level
 from .surface5 import Surface5
 
 #: The smallest block (m), and how often it may double (50, 100, ... 1600 m).
@@ -201,14 +202,18 @@ class Ground:
         return used, exact & used, wet & ~land
 
     def _shape(self, p, tri, sea, use, cls, deep):
-        """The vertices around their middle (the sea flat), that middle, and each one's quadric and area."""
+        """The vertices around their middle (the water flat), that middle, each one's quadric and area, and which triangles
+        are a river's or a lake's."""
         mid = (p.min(0) + p.max(0)) / 2 * (1, 0, 1)
         q = p - mid
-        if not self.seabed:
-            q[deep, 1] = 0.0
+        river = np.zeros(len(tri), bool)
+        if not self.seabed and sea.any():
+            high = water_level(p, tri, sea)
+            q[deep, 1] = high[deep]
+            river = sea & (high[tri] > 0).any(1)
         group = np.where(sea, 100, np.where(np.isin(cls, FEATURES + (RUNWAY,)), cls, 0))
         quad, area = _quadrics(q, tri[use], group[use])
-        return q, mid, quad, area
+        return q, mid, quad, area, river
 
     @staticmethod
     def _corner(ix: np.ndarray, iz: np.ndarray, mid: np.ndarray) -> np.ndarray:
@@ -229,7 +234,7 @@ class Ground:
             at = np.flatnonzero(used)
             if not len(at):
                 continue
-            q, mid, quad, area = self._shape(p, tri, sea, use, cls, deep)
+            q, mid, quad, area, _river = self._shape(p, tri, sea, use, cls, deep)
             q, quad, area, exact = q[at], quad[at], area[at], exact[at]
             ix, iz = self._cells(p[at])
             self._kept += int(exact.sum())
@@ -332,7 +337,7 @@ class Ground:
             at = np.flatnonzero(used)
             if not len(at):
                 continue
-            q, mid, quad, _area = self._shape(p, tri, sea, use, cls, deep)
+            q, mid, quad, _area, river = self._shape(p, tri, sea, use, cls, deep)
             q, quad = q[at], quad[at]
             ix, iz = self._cells(p[at])
             size = self._sizes(ix, iz, tolerance)
@@ -366,7 +371,7 @@ class Ground:
             number[at[merged]] = inv
             number[at[~merged]] = len(keys) + np.arange(int((~merged).sum()))
             t = number[tri[use]]
-            c = np.where(sea[use], len(CLASSES), cls[use]).astype(np.uint8)
+            c = np.where(sea[use], len(CLASSES) + river[use], cls[use]).astype(np.uint8)
             alive = np.flatnonzero((t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2]))
             s = np.sort(t[alive], axis=1)
             n = len(keys) + len(own[-1]) + 1
@@ -401,11 +406,12 @@ class Ground:
             cls.append(c)
         del sums, own, tris
         tri, cls = np.concatenate(tri), np.concatenate(cls)
-        for k, cname in enumerate(CLASSES + ("sea",)):
+        for k, cname in enumerate(CLASSES + ("sea", "inland water")):
             sel = tri[cls == k]
             if not len(sel):
                 continue
-            sets = [(level.ground, cname, COLOURS[cname], False)] if cname != "sea" else \
+            sets = [(level.ground, cname, COLOURS[cname], False)] if k < len(CLASSES) else \
+                [(level.water, cname, None, False)] * self.water if cname != "sea" else \
                 [(level.water, "sea", None, True)] * self.water + \
                 [(level.ground, "seabed", COLOURS["seabed"], False)] * self.seabed
             for out, label, colour, flat in sets:

@@ -12,7 +12,7 @@ A level is a 3D model of the ground; a theatre is DCS World's word for a map.
 | Part | What it is |
 |---|---|
 | `ground:<Level>` | the terrain's own triangles, coloured by what the game draws over each |
-| `water:<Level>` | every triangle the game marks as under the sea, laid flat at sea level |
+| `water:<Level>` | every triangle the game marks as under water, laid flat at sea level; a river or lake whose banks stand higher lies as high as its banks |
 | `props:<Level> <model>` | one of the theatre's models (house, hangar, bridge, fence, pole, wire...) in its levels of detail, placed everywhere the game places it ([Objects](#objects)) |
 | `plants:<Level> <model>` | the same for a tree or bush |
 | `structure:<Level>` | buildings whose model the theatre's files do not hold, as boxes (all buildings with `--objects boxes`) |
