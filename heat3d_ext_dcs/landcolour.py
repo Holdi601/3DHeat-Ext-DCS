@@ -40,20 +40,92 @@ def colour_ground(level, lc: "ColourSource", max_side: int = 4096, quality: int 
         return None
     lo = np.min([p.positions.min(0) for p in prims], axis=0)
     hi = np.max([p.positions.max(0) for p in prims], axis=0)
-    rgb, step = lc.image(float(lo[0]), float(lo[2]), float(hi[0]) + 1e-3, float(hi[2]) + 1e-3, max_side)
+    rgb, step = lc.image(float(lo[0]), float(lo[2]), float(hi[0]) + 1e-3, float(hi[2]) + 1e-3, max_side, holes=True)
     nx, nz = rgb.shape[:2]
+    near = _Near(lo, hi)
+    empty = []
     for p in prims:
         x = p.positions[:, 0].astype(np.float64)
         z = p.positions[:, 2].astype(np.float64)
         col, got = lc.sample(x, z, step)
+        near.add(x[got], z[got], col[got])
         base = np.array([round(c * 255) for c in (p.colour or (0.5, 0.5, 0.5))], np.uint8)
         col[~got] = base
+        if not got.all():
+            empty.append((col, np.flatnonzero(~got), x[~got], z[~got]))
         p.colours = col
         p.uv = np.stack([(z - lo[2]) / (nz * step), (x - lo[0]) / (nx * step)], 1).astype(np.float32)
         p.image = 0
+    # Land the theatre has no picture of (a strip along an edge of Kola and Iraq) takes the colour of the land beside
+    # it, not the sea's.
+    around = near.filled()
+    if around is None:
+        rgb = rgb.filled(0)
+        rgb[:] = 128
+    else:
+        for col, k, x, z in empty:
+            col[k] = near.at(around, x, z)
+        rgb = near.fill(rgb, around)
     buf = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(rgb)).save(buf, "JPEG", quality=quality, optimize=True)
     return {"image": (buf.getvalue(), "image/jpeg"), "metres_per_pixel": step, "size": [int(nz), int(nx)]}
+
+
+class _Near:
+    """The land's mean colour in a coarse grid over the ground's box, its empty cells filled from those beside them."""
+
+    N = 96
+
+    def __init__(self, lo: np.ndarray, hi: np.ndarray):
+        self.lo = np.array([lo[0], lo[2]], np.float64)
+        self.size = np.maximum(np.array([hi[0] - lo[0], hi[2] - lo[2]], np.float64), 1e-3)
+        self.sum = np.zeros((self.N * self.N, 4))
+
+    def cell(self, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+        i = np.clip(((x - self.lo[0]) / self.size[0] * self.N).astype(np.int64), 0, self.N - 1)
+        j = np.clip(((z - self.lo[1]) / self.size[1] * self.N).astype(np.int64), 0, self.N - 1)
+        return i * self.N + j
+
+    def add(self, x: np.ndarray, z: np.ndarray, colour: np.ndarray) -> None:
+        cell = self.cell(x, z)
+        for c in range(3):
+            self.sum[:, c] += np.bincount(cell, colour[:, c], self.N * self.N)
+        self.sum[:, 3] += np.bincount(cell, minlength=self.N * self.N)
+
+    def filled(self) -> np.ndarray | None:
+        """The grid (N, N, 3), or None where there is no colour at all."""
+        s = self.sum.reshape(self.N, self.N, 4)
+        have = s[..., 3] > 0
+        if not have.any():
+            return None
+        out = np.where(have[..., None], s[..., :3] / np.maximum(s[..., 3:], 1), 0.0)
+        while not have.all():
+            total = np.zeros_like(out)
+            n = np.zeros((self.N, self.N))
+            c, h = np.pad(out, ((1, 1), (1, 1), (0, 0))), np.pad(have, 1).astype(np.float64)
+            for di in (0, 1, 2):
+                for dj in (0, 1, 2):
+                    w = h[di:di + self.N, dj:dj + self.N]
+                    total += c[di:di + self.N, dj:dj + self.N] * w[..., None]
+                    n += w
+            new = ~have & (n > 0)
+            out[new] = total[new] / n[new][:, None]
+            have = have | new
+        return out
+
+    def at(self, grid: np.ndarray, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+        return np.rint(grid.reshape(-1, 3)[self.cell(x, z)]).astype(np.uint8)
+
+    @staticmethod
+    def fill(rgb: np.ma.MaskedArray, grid: np.ndarray) -> np.ndarray:
+        """The picture with its holes in the grid's colours, blended from cell to cell."""
+        from PIL import Image
+
+        out, hole = np.asarray(rgb.data), np.ma.getmaskarray(rgb)[..., 0]
+        if hole.any():
+            soft = Image.fromarray(np.rint(grid).astype(np.uint8)).resize((out.shape[1], out.shape[0]), Image.BILINEAR)
+            out[hole] = np.asarray(soft)[hole]
+        return out
 
 
 def find(terrain: Path, season: str = "Summer", log=None) -> "ColourSource | None":
@@ -78,9 +150,11 @@ class ColourSource:
     def sample(self, x: np.ndarray, z: np.ndarray, step: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
         raise NotImplementedError
 
-    def image(self, x0: float, z0: float, x1: float, z1: float, max_side: int = 4096) -> tuple[np.ndarray, float]:
+    def image(self, x0: float, z0: float, x1: float, z1: float, max_side: int = 4096,
+              holes: bool = False) -> tuple[np.ndarray, float]:
         """The colour of the box as an image (rows along x from x0, columns along z from z0: u = (z - z0) / width,
-        v = (x - x0) / height), its longest side at most `max_side`; returns (RGB array, metres per pixel)."""
+        v = (x - x0) / height), its longest side at most `max_side`; returns (RGB array, metres per pixel). Where there is no colour the sea's
+        stands, or with `holes` the array is masked there."""
         step = max(self.finest(), max(x1 - x0, z1 - z0) / max_side)
         nx = max(1, int(np.ceil((x1 - x0) / step)))
         nz = max(1, int(np.ceil((z1 - z0) / step)))
@@ -88,6 +162,8 @@ class ColourSource:
         zs = z0 + (np.arange(nz) + 0.5) * step
         gx, gz = np.meshgrid(xs, zs, indexing="ij")
         rgb, got = self.sample(gx.reshape(-1), gz.reshape(-1), step)
+        if holes:
+            return np.ma.MaskedArray(rgb.reshape(nx, nz, 3), np.repeat(~got, 3).reshape(nx, nz, 3)), step
         rgb[~got] = (40, 70, 95)  # no colour there: open sea
         return rgb.reshape(nx, nz, 3), step
 

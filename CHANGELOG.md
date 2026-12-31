@@ -7,6 +7,9 @@
 - **The very big maps load.** Sinai, Afghanistan and Iraq come out below 2 GB, with their towns, trees and airfields.
   Iraq was too big to open before.
 - **The Nile and the Tigris lie between their banks.** They were drawn up to 60 m too low.
+- **No more black or blue land at the edge of a map.** Where the game has no picture of the ground (the west of Kola,
+  the south of Iraq), the land takes the colour of the land beside it.
+- **The stray triangles around the land are gone** (Afghanistan, Kola, The Channel).
 
 ### Details
 
@@ -20,6 +23,11 @@
 - Rivers and lakes on Sinai and Iraq lie as high as their banks. The game marks them like the sea, so the Nile and the
   Tigris were drawn at sea level, up to 60 m below the land.
 - A whole theatre's model pictures are made small enough to leave the ground's picture its own size in the viewer.
+- Ground picture: a clipmap tile of one black or grey is the game's filler, not a picture (23 % of Kola's), and counts
+  as no tile. Land without a picture is laid in the mean colour of the nearest land that has one; it was left black, or
+  sea blue.
+- The frame of huge triangles the game lays round a theatre's land (`rim.py`: Afghanistan 1,928 of up to 27 km, Kola
+  2,940, The Channel 3,052) is left out. A long triangle with land all round it, a dry lake, stays.
 
 ## 0.17.0
 

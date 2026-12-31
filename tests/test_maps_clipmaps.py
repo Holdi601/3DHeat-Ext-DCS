@@ -181,7 +181,7 @@ def _theatre(tmp_path, version=3, side=256, fmt="bc3"):
     write_clipmap(col / "4m" / "f.tif.clipmap", 4.0, 0, 0, 2,
                   lambda k, i, j: ((200, 0, 0), (0, 0, 200)) if (k, i, j) == (0, 0, 0) else ((0, 160, 0),) * 2,
                   version, side, fmt)
-    write_clipmap(col / "4m(winter)" / "f.tif.clipmap", 4.0, 0, 0, 2, lambda k, i, j: ((250, 250, 250),) * 2,
+    write_clipmap(col / "4m(winter)" / "f.tif.clipmap", 4.0, 0, 0, 2, lambda k, i, j: ((250, 245, 200),) * 2,
                   version, side, fmt)
     return t
 
@@ -203,7 +203,7 @@ def test_clipmap_header_and_placement(tmp_path):
         assert rgb[2].tolist() == [0, 162, 0]  # the next tile along x
         assert rgb[3].tolist() == rgb[4].tolist() == [90, 109, 66]  # outside the fine set: the coarse one
         winter = landcolour.find(t, "Winter")
-        assert min(winter.sample(x[:1], z[:1], 4.0)[0][0].tolist()) > 240
+        assert min(winter.sample(x[:1], z[:1], 4.0)[0][0].tolist()) > 190
         assert lc.finest() == 4.0
 
 
@@ -220,6 +220,25 @@ def test_clipmap_ground_written_like_land_tiles(tmp_path):
     glb.write(path, lv.parts(), images=[img["image"]])
     doc, _blob = glb.read(path)
     assert doc["meshes"][0]["primitives"][0]["material"] == 0
+
+
+def test_land_without_a_picture_takes_the_colour_of_the_land_beside_it(tmp_path):
+    """Kola's western strip is plain black tiles, Iraq's southern one has no tiles at all (and was painted as sea)."""
+    t = tmp_path / "Theatre"
+    write_clipmap(t / "clipmaps" / "colortexture" / "4m" / "f.tif.clipmap", 4.0, 0, 0, 2,
+                  lambda k, i, j: ((40, 43, 51),) * 2 if i == 1 else ((150, 120, 60), (156, 126, 66)))
+    lc = landcolour.find(t)
+    x = np.array([500.0, 1500.0, 5000.0])  # a picture, a black tile, no tile
+    rgb, got = lc.sample(x, x * 0 + 500.0, 4.0)
+    assert got.tolist() == [True, False, False]
+    pos = np.stack([x, x * 0, np.array([500.0, 900.0, 500.0])], 1).astype(np.float32)
+    lv = Level("T", ground=[Primitive(pos, np.array([[0, 1, 2]], np.uint32), (0.1, 0.1, 0.9), "land")])
+    data = landcolour.colour_ground(lv, lc, max_side=64)["image"][0]
+    assert np.abs(lv.ground[0].colours.astype(int) - rgb[0]).max() <= 12
+    from PIL import Image
+
+    picture = np.asarray(Image.open(io.BytesIO(data)).convert("RGB")).astype(int)
+    assert np.abs(picture - rgb[0].astype(int)).max() <= 20
 
 
 def test_bad_clipmap_is_skipped(tmp_path):

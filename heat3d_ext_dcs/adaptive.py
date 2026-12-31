@@ -26,6 +26,7 @@ from typing import Callable, Iterable
 
 import numpy as np
 
+from . import rim
 from .level import CLASSES, COLOURS, SEA, Level, Primitive, Region, classify, water_level
 from .surface5 import Surface5
 
@@ -129,6 +130,7 @@ class Ground:
         self.zones = [(x0 - MARGIN, z0 - MARGIN, x1 + MARGIN, z1 + MARGIN) for x0, z0, x1, z1 in zones]
         self.tiles = [t for t in surface.ground_tiles if region is None or region.touches(t.world_bounds())]
         self.batches = self._batches()
+        self._rim = rim.of_surface(surface, SEA)
         self._kept = 0  # vertices kept as they are
         #: Per size (doublings 1..STEPS): the blocks' keys, and how far off a plane each is (never less than a part).
         self.keys: list[np.ndarray] = []
@@ -169,10 +171,10 @@ class Ground:
         p, tri, sea, box = (np.concatenate(v) for v in (p, tri, sea, box))
         if cls:
             self._cls.append(np.concatenate(cls))
-        use = np.ones(len(tri), bool)
+        use = ~self._rim.of(p, tri, sea)
         if self.region is not None:
             c = p[tri].mean(axis=1)
-            use = self.region.holds(c[:, 0], c[:, 2])
+            use &= self.region.holds(c[:, 0], c[:, 2])
         return p, tri, self._cls[i], sea, use & (self.water | self.seabed | ~sea), box
 
     @staticmethod

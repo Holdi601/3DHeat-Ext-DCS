@@ -176,3 +176,32 @@ def test_a_mesh_already_sparse_keeps_its_ridges():
     hills = p[p[:, 0] > 6500]
     assert len(hills) > 0.75 * t.vertex_count
     assert np.abs(hills[:, 1] - height(hills[:, 0], hills[:, 2])).max() < 12
+
+
+def test_the_frame_round_the_land_is_left_out(monkeypatch):
+    """Huge triangles outside the land go, in both ways to build a level; one with land all round it stays."""
+    n, step = 41, 2000.0
+    ax = np.arange(n) * step
+    x, z = np.meshgrid(ax, ax, indexing="ij")
+    p = np.stack([x.ravel(), 5.0 + 60 * np.sin(x / 9000).ravel(), z.ravel()], 1)
+    a = (np.arange(n - 1)[:, None] * n + np.arange(n - 1)).ravel()
+    tri = np.concatenate([np.stack([a, a + 1, a + n], 1), np.stack([a + 1, a + n + 1, a + n], 1)])
+    mid = p[tri].mean(1)
+    lake = (np.abs(mid[:, [0, 2]] - 40_000) < 10_000).all(1)
+    dry = np.array([[30_000.0, 5, 30_000], [30_000, 5, 50_000], [50_000, 5, 50_000], [50_000, 5, 30_000]])
+    quad = np.array([[0, 1, 2], [0, 2, 3]])
+    land = Tile(np.concatenate([p, dry]), np.concatenate([tri[~lake], quad + len(p)]), None, None)
+    out = Tile(dry + [70_000, -5, 0], quad, None, None)  # x 100 to 120 km, the land ends at 80
+    for t in (land, out):
+        t.kinds, t.cls = np.zeros(len(t.tri), np.uint32), np.zeros(len(t.tri), np.uint8)
+    s = Surface([land, out])
+    monkeypatch.setattr(level, "classify", lambda surface, t, tri: t.cls)
+    g = adaptive.Ground(s)
+    g.measure()
+    flat = sum(abs(np.cross(q.positions[q.triangles][:, 1] - q.positions[q.triangles][:, 0],
+                            q.positions[q.triangles][:, 2] - q.positions[q.triangles][:, 0])[:, 1]).sum() / 2
+               for q in g.build("T", -1.0).ground)
+    assert flat == pytest.approx(80_000.0**2, rel=0.02)
+    lv = level.build(s, "T")
+    assert max(q.positions[:, 0].max() for q in lv.ground) == 80_000
+    assert sum(len(q.triangles) for q in lv.ground) == (~lake).sum() + 2

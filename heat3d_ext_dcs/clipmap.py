@@ -39,6 +39,13 @@ _BC = {"bc1": 1, "dxt1": 1, "bc2": 2, "dxt3": 2, "bc3": 3, "dxt5": 3, "bc7": 7}
 CACHE_BYTES = 384 * 2**20
 
 
+def _filler(im: np.ndarray) -> bool:
+    """A tile of one black or grey: Kola's clipmaps hold such where there is no picture (a tile of land, snow or sea
+    has some grain or some colour)."""
+    first = im[0, 0].astype(int)
+    return int(first.max() - first.min()) <= 14 and int(np.ptp(im.reshape(-1, 3), axis=0).max()) <= 3
+
+
 class ClipFile:
     """One `.clipmap`: its header and tile tables (the tiles are read when asked for)."""
 
@@ -196,6 +203,8 @@ class ClipmapColour(ColourSource):
             try:
                 im = cf.tile(level, i, j, h)
             except Exception:  # noqa: BLE001 - a tile not read is a tile not there
+                im = None
+            if im is not None and _filler(im):
                 im = None
             if self._cached > CACHE_BYTES:
                 self._cache.clear()

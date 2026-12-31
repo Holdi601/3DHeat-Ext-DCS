@@ -28,6 +28,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import rim
 from .surface5 import Surface5, Tile
 
 #: Highest first: a triangle takes the first class all its corners belong to.
@@ -225,6 +226,7 @@ def build(
 ) -> Level:
     tiles = [t for t in surface.ground_tiles if region is None or region.touches(t.world_bounds())]
     level = Level(name, tiles=len(tiles))
+    frame = rim.of_surface(surface, SEA)
     gp: list[np.ndarray] = []
     gt: list[np.ndarray] = []
     gc: list[np.ndarray] = []
@@ -242,6 +244,7 @@ def build(
             inside = region.holds(c[:, 0], c[:, 2])
         else:
             inside = np.ones(len(tri), bool)
+        inside &= ~frame.of(p, tri, sea)
         cls = classify(surface, tile, tri)
         cls[sea] = CLASSES.index("seabed")
         ground = inside & (~sea | seabed)
