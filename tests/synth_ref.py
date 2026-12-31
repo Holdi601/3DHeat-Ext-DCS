@@ -34,6 +34,10 @@ class Rec:
     props: dict = field(default_factory=dict)
     shadow: bool = False  # a ground shadow quad (occlusion coordinates, no normals)
     uv: np.ndarray | None = None
+    #: A newer theatre's record: its number in the materials table (`write_ref`'s `materials`), its four distances
+    #: (fades in from, to; has faded out by, begins to).
+    number: int | None = None
+    fade: tuple[float, float, float, float] = (0.0, 0.0, 1000.0, 900.0)
 
 
 def box(sx: float, sy: float, sz: float) -> tuple[np.ndarray, np.ndarray]:
@@ -51,7 +55,15 @@ def card(w: float, h: float, y0: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
     return v, np.array([[0, 1, 2], [0, 2, 3]], np.uint32)
 
 
-def write_ref(path: Path, recs: list[Rec]) -> Path:
+def _props(props: dict) -> bytes:
+    return struct.pack("<I", len(props)) + b"".join(_s(k) + struct.pack("<II", 0, 1) + _s(v) for k, v in props.items())
+
+
+def _fades(d: tuple[float, float, float, float]) -> bytes:
+    return struct.pack("<II", 2, 1) + _s("shaderDefine") + _s("") + b"\0" * 12 + struct.pack("<B4d", 1, *d)
+
+
+def write_ref(path: Path, recs: list[Rec], materials: list[tuple[str, str, dict]] | None = None) -> Path:
     data = bytearray()
 
     def add(a: np.ndarray) -> tuple[int, int]:
@@ -67,9 +79,10 @@ def write_ref(path: Path, recs: list[Rec]) -> Path:
         lo, hi = p.min(0), p.max(0)
         body += struct.pack("<I", 11) + _s(r.name) + b"\0" * 16 + struct.pack("<6f", *lo, *hi)
         body += struct.pack("<I", 2) + _s(r.shader) + _s(r.material)
-        body += struct.pack("<I", len(r.props))
-        for k, v in r.props.items():
-            body += _s(k) + struct.pack("<II", 0, 1) + _s(v)
+        if r.number is not None:
+            body += struct.pack("<II", 0, r.number)
+        else:
+            body += _props(r.props)
         body += b"\xff\xff\xff\xff"
         if r.shadow:
             streams = [("P", 2, 12, p), ("occlusionTexCoord", 1, 8, np.zeros((len(p), 2), "<f4"))]
@@ -83,7 +96,13 @@ def write_ref(path: Path, recs: list[Rec]) -> Path:
         body += struct.pack("<III", 2, len(p), len(entries)) + b"".join(entries)
         flat = p[t.reshape(-1)]
         body += struct.pack("<III", 2, len(flat), 1) + _entry("P", 2, 12, 0, *add(flat))
+        if r.number is not None:
+            body += _fades(r.fade)
         body += struct.pack("<I", 0)
+    if materials is not None:
+        body += struct.pack("<I", len(materials))
+        for shader, material, props in materials:
+            body += struct.pack("<I", 2) + _s(shader) + _s(material) + _props(props) + b"\xff\xff\xff\xff"
     head = bytearray(struct.pack("<IIQ", 2, 0x30, 0) + b"\0" * 16 + _s(REF_TYPE) + struct.pack("<II", 4, len(recs)))
     head += body
     struct.pack_into("<Q", head, 8, len(head))

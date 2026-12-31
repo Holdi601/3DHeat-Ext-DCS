@@ -29,6 +29,18 @@ indexed set, `TRI` (three u32 a triangle). The unindexed set holds the same tria
 (its vertex count is three times the indexed set's triangles): it is not read. A record whose set carries
 `occlusionTexCoord` and no normals is the model's ground shadow (a flat quad): not a level of detail.
 
+**Newer theatres** (every one but Caucasus and Nevada; shaders `VaryHouse5.1`, `VaryHouseLod5.1`, `Speedtree5.1`)
+write the same records without properties and without an `.m5`:
+
+- in place of `k` properties `u32 0, u32 material`: a number into the **materials table** near the end of the index
+  (after every record and the models' collision shapes), which is `u32 n` and n times `u32 2, shader, material,
+  k properties, u32 0xFFFFFFFF`, written as in a record. A level of detail names its `diffuseTexture` there (a
+  picture baked for that level); a finest level has none (tiled `fabric.*` textures picked per vertex), but parts of
+  it may name a `surfaceColorTexture` (`UV0`): a sign, a mosaic, a pool.
+- each vertex set is followed by `u32 2, u32 1`, the `shaderDefine` property and, 12 bytes past it, a byte 1 and four
+  float64 distances as an `.m5` has them (fades in from, to; has faded out by, begins to), and once more for a
+  second setting. Records of one model that fade in over the same range are one level together.
+
 **`.ref.m5`**: per model its levels (`lod0`, `lod1`, ...), each with, per vertex set, four float64 distances: the
 range it fades in over and the range it fades out over (`lod0` of a hangar: 0, 0, 700, 700; `lod1`: 600, 700,
 9300, 7500). A level's distance here is where it has faded out (the largest of its sets' third values).
@@ -61,6 +73,8 @@ _RECORD = re.compile(rb"(?=\x0b\x00\x00\x00([\x01-\x40])\x00\x00\x00)", re.S)
 _SET = re.compile(rb"\x02\x00\x00\x00(....)([\x01-\x40])\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00P", re.S)
 _NAME = re.compile(rb"[A-Za-z0-9_\-\.\(\) ]+")
 _LOD = re.compile(rb"\x04\x00\x00\x00lod([0-9])")
+_MATERIAL = re.compile(rb"(?=\x02\x00\x00\x00([\x04-\x40])\x00\x00\x00[A-Za-z][A-Za-z0-9_]*[0-9]\.[0-9])")
+_DEFINE = re.compile(rb"\x0c\x00\x00\x00shaderDefine")
 _M5_MODEL = re.compile(rb"(?=\x01\x00\x00\x00([\x01-\x40])\x00\x00\x00)")
 
 
@@ -91,6 +105,8 @@ class Record:
     shadow: bool = False
     piece: Piece | None = None
     at: int = 0
+    #: Newer theatres: the range (m) it fades in over and the range it fades out over (has gone by, begins to go).
+    fade: tuple | None = None
 
     @property
     def triangles(self) -> int:
@@ -156,6 +172,49 @@ def _properties(b: bytes, o: int) -> tuple[dict, int]:
     return out, o
 
 
+def _materials(head: bytes, start: int) -> list[tuple[str, str, dict]]:
+    """The materials table of a newer theatre's `.ref` (shader, material, properties), searched from `start` on;
+    empty when the file has none."""
+    for m in _MATERIAL.finditer(head, start):
+        o = m.start()
+        (n,) = struct.unpack_from("<I", head, o - 4)
+        if not 1 <= n <= 100_000:
+            continue
+        out = []
+        try:
+            for _ in range(n):
+                if struct.unpack_from("<I", head, o) != (2,):
+                    raise RefError(f"material at {o}")
+                shader, o = _text(head, o + 4)
+                material, o = _text(head, o)
+                props, o = _properties(head, o)
+                if struct.unpack_from("<I", head, o) != (0xFFFFFFFF,):
+                    raise RefError(f"material's end at {o}")
+                o += 4
+                out.append((shader, material, props))
+        except (RefError, struct.error):
+            continue
+        return out
+    return []
+
+
+def _fade(head: bytes, start: int, end: int) -> tuple | None:
+    """The distances after a newer record's vertex sets: the farthest-reaching four of a sane order, or None."""
+    best = None
+    for m in _DEFINE.finditer(head, start, end):
+        try:
+            _value, o = _text(head, m.end())
+        except (RefError, struct.error, UnicodeDecodeError):
+            continue
+        if o + 45 > end:
+            continue
+        one, *v = struct.unpack_from("<B4d", head, o + 12)
+        if one == 1 and all(np.isfinite(v)) and 0 <= v[0] <= v[1] <= 1e7 and v[2] > 0:
+            if best is None or v[2] > best[2]:
+                best = tuple(float(min(x, 1e7)) for x in v)
+    return best
+
+
 def read_ref(path: str | Path, names: set[str] | None = None, geometry: bool = True) -> list[Record]:
     """Every record of a `.ref` (those of `names` only, when given), with its level's triangles (`geometry`; without,
     only the file's index is read and each level's counts are given as zero arrays of their sizes)."""
@@ -191,6 +250,7 @@ def read_ref(path: str | Path, names: set[str] | None = None, geometry: bool = T
             continue
         starts.append((m.start(), raw.decode("latin-1"), o + 16))
     out: list[Record] = []
+    table: list | None = None  # the materials, read once the first record asks for one
     for i, (at, name, bo) in enumerate(starts):
         if names is not None and name not in names:
             continue
@@ -198,11 +258,22 @@ def read_ref(path: str | Path, names: set[str] | None = None, geometry: bool = T
         bounds = struct.unpack_from("<6f", head, bo)
         shader, o = _text(head, bo + 28)
         material, o = _text(head, o)
-        try:
-            props, o = _properties(head, o)
-        except (RefError, struct.error):
-            props = {}
-        rec = Record(name, shader, material, tuple(float(v) for v in bounds), props, at=at)
+        fade = None
+        if head[o:o + 4] == b"\0\0\0\0" and shader.endswith("5.1") and o + 8 <= len(head):
+            if table is None:
+                table = _materials(head, starts[-1][0])
+            (k,) = struct.unpack_from("<I", head, o + 4)
+            hit = table[k] if k < len(table) else None
+            # The table says the shader and material again: a number that does not lead back to them is not one.
+            props = hit[2] if hit and hit[0] == shader and hit[1].lower() == material.lower() else {}
+            o += 8
+            fade = _fade(head, o, end)
+        else:
+            try:
+                props, o = _properties(head, o)
+            except (RefError, struct.error):
+                props = {}
+        rec = Record(name, shader, material, tuple(float(v) for v in bounds), dict(props), at=at, fade=fade)
         for sm in _SET.finditer(head, o, end):
             (nv,) = struct.unpack_from("<I", sm.group(1))
             try:
@@ -340,10 +411,36 @@ def _tree_model(name: str, recs: list[Record]) -> Model:
         cols = [BARK if "bark" in str(r.properties.get("diffuseTexture", "")).lower() else LEAVES for r in group]
         levels.append((group, merge([r.piece for r in group], cols)))
     levels.sort(key=lambda g: -len(g[1].triangles))
+    fades = [max((r.fade[2] for r in g if r.fade), default=None) for g, _ in levels]
     lo = np.min([r.bounds[:3] for g, _ in levels for r in g], axis=0)
     hi = np.max([r.bounds[3:] for g, _ in levels for r in g], axis=0)
-    return Model(name, [p for _g, p in levels], [None] * len(levels), [g[0].shader for g, _ in levels],
+    return Model(name, [p for _g, p in levels], fades, [g[0].shader for g, _ in levels],
                  tuple(float(v) for v in (*lo, *hi)), tree=True, sources=[g for g, _ in levels])
+
+
+def _faded_model(name: str, recs: list[Record]) -> Model:
+    """A newer theatre's model: records that fade in over the same range are one level (its walls and, with a
+    picture of their own, its signs), nearest first, each with the distance it has faded out by. A level with no
+    fewer triangles than the one before is left out (the one before is drawn as far as it was)."""
+    by: dict[tuple, list[Record]] = {}
+    for r in sorted(recs, key=lambda r: r.at):
+        by.setdefault(r.fade[:2], []).append(r)
+    levels: list[list[Record]] = []
+    dists: list[float | None] = []
+    for key in sorted(by):
+        group = sorted(by[key], key=lambda r: -r.triangles)
+        far = max(r.fade[2] for r in group)
+        n = sum(r.triangles for r in group)
+        if levels and n >= sum(r.triangles for r in levels[-1]):
+            dists[-1] = max(dists[-1], far)
+            continue
+        levels.append(group)
+        dists.append(far)
+    pieces = [g[0].piece if len(g) == 1 else merge([r.piece for r in g]) for g in levels]
+    lo = np.min([r.bounds[:3] for g in levels for r in g], axis=0)
+    hi = np.max([r.bounds[3:] for g in levels for r in g], axis=0)
+    return Model(name, pieces, dists, [g[0].shader for g in levels], tuple(float(v) for v in (*lo, *hi)),
+                 sources=levels)
 
 
 def models_of(records: list[Record], distances: dict[str, dict[int, float]] | None = None) -> dict[str, Model]:
@@ -358,6 +455,9 @@ def models_of(records: list[Record], distances: dict[str, dict[int, float]] | No
     for name, recs in by.items():
         if all(is_tree(r) for r in recs):
             out[name] = _tree_model(name, recs)
+            continue
+        if all(r.fade is not None for r in recs):
+            out[name] = _faded_model(name, recs)
             continue
         recs = sorted(recs, key=lambda r: -r.triangles)
         kept: list[Record] = []
@@ -498,16 +598,22 @@ def facade(fine: Piece, coarse: Piece, size: float) -> Piece:
     nf = np.cross(fb - fa, fcn - fa)
     nf /= np.maximum(np.linalg.norm(nf, axis=1, keepdims=True), 1e-12)
     cf = (fa + fb + fcn) / 3
+    # Distance from the fine triangle's centre to the coarse triangle's plane and centre, and a penalty of the
+    # model's size for facing another way (as matrix products: a landmark has 100,000 fine triangles).
     pick = np.empty(len(ff), np.int64)
-    step = max(1, 2_000_000 // max(len(fc), 1))
+    mid = pc.mean(0) if len(pc) else np.zeros(3)
+    use = np.flatnonzero(keep) if keep.any() else np.arange(len(fc))
+    nk, ck = nc[use].astype(np.float32), (cc[use] - mid).astype(np.float32)
+    off, sq = (nk * ck).sum(1), (ck * ck).sum(1)
+    fk, nfk = (cf - mid).astype(np.float32), nf.astype(np.float32)
+    step = max(1, 4_000_000 // max(len(use), 1))
     for i in range(0, len(ff), step):
-        # Distance from the fine triangle's centre to the coarse triangle's plane and centre, and a penalty of the
-        # model's size for facing another way.
-        rel = cf[i:i + step, None, :] - cc[None, :, :]
-        plane = np.abs((rel * nc[None]).sum(2))
-        d = plane + 0.25 * np.linalg.norm(rel, axis=2) + size * (1 - (nf[i:i + step, None, :] * nc[None]).sum(2))
-        d[:, ~keep] = np.inf
-        pick[i:i + step] = d.argmin(1)
+        q = fk[i:i + step]
+        d = np.abs(q @ nk.T - off)
+        far = (q * q).sum(1)[:, None] + sq - 2 * (q @ ck.T)
+        d += 0.25 * np.sqrt(np.maximum(far, 0, out=far), out=far)
+        d += size * (1 - nfk[i:i + step] @ nk.T)
+        pick[i:i + step] = use[d.argmin(1)]
     # Each corner's barycentric place on the picked triangle's plane, clamped into it.
     corners = pf[ff].reshape(-1, 3)
     t = np.repeat(pick, 3)
@@ -582,6 +688,74 @@ def picture_levels(model: Model, textures: "Textures", near: Path | None, pictur
             if model.levels[i].prims is None and model.levels[i + 1].prims is not None:
                 model.levels[i] = facade(model.levels[i], model.levels[i + 1], size)
                 got += 1
+    return got
+
+
+def own_picture(r: Record) -> str:
+    """The picture a newer theatre's record is laid with by its own coordinates: a level's baked look, or a finest
+    level's part with a colour texture of its own (`USE_COLOR`: signs, mosaics, vehicles); "" for one drawn with
+    tiled detail textures."""
+    name = r.properties.get("diffuseTexture")
+    if not name and "USE_COLOR" in str(r.properties.get("shaderDefine", "")).split("|"):
+        name = r.properties.get("surfaceColorTexture")
+    return str(name or "").lower()
+
+
+def _weld(p: Piece) -> Piece:
+    """The piece with vertices of the same place and picture coordinates (and colour) made one."""
+    cols = [np.asarray(p.positions, np.float32), np.asarray(p.uv, np.float32)]
+    if p.colours is not None:
+        cols.append(np.asarray(p.colours, np.float32))
+    rows = np.ascontiguousarray(np.concatenate(cols, axis=1))
+    view = rows.view(np.dtype((np.void, rows.shape[1] * 4))).reshape(-1)
+    _, first, back = np.unique(view, return_index=True, return_inverse=True)
+    return Piece(np.asarray(p.positions, np.float32)[first], back.reshape(-1)[np.asarray(p.triangles, np.int64)].astype(np.uint32),
+                 np.asarray(p.uv, np.float32)[first], None if p.colours is None else np.asarray(p.colours, np.float32)[first], p.prims)
+
+
+def dress(model: Model, textures: "Textures", near: Path | None, pictures: dict) -> int:
+    """A newer theatre's model (`_faded_model`) in its pictures: each part of a level its own (`own_picture`), a part
+    without one the picture of the next coarser level (`facade`). `pictures` collects them by name; the vertex colours
+    are the texels under the vertices, for whoever draws without pictures. Returns the levels that got a picture."""
+    if not model.sources or model.stand_in or model.tree:
+        return 0
+    size = max(float(np.linalg.norm(np.asarray(model.bounds[3:]) - np.asarray(model.bounds[:3]))), 1.0)
+    got = 0
+    for i in range(len(model.sources) - 1, -1, -1):
+        coarse = next((p for p in model.levels[i + 1:] if p.prims), None)
+        parts: list[Piece] = []
+        for r in model.sources[i]:
+            part = Piece(r.piece.positions, r.piece.triangles, r.piece.uv)
+            name = own_picture(r)
+            img = picture(textures, name, near, PICTURE_SIDE) if part.uv is not None else None
+            # A plain one-colour picture (`white.png`: a roof tinted by the game) says less than the coarser level's.
+            plain = img is not None and coarse is not None and int(np.ptp(img[:, :, :3], axis=(0, 1)).max()) <= 4
+            if img is not None and not plain:
+                pictures.setdefault(name, np.ascontiguousarray(img[:, :, :3]))
+                part.prims = [(0, len(part.triangles), name)]
+            elif coarse is not None:
+                part = facade(part, coarse, size)
+            else:
+                part.prims = [(0, len(part.triangles), None)]
+            if part.uv is not None:
+                part.colours = np.full((len(part.positions), 3), 0.6, np.float32)
+                for a, n, key in part.prims:
+                    if key in pictures:
+                        v = np.unique(part.triangles[a:a + n])
+                        part.colours[v] = sample(pictures[key], part.uv[v]).astype(np.float32) / 255.0
+                part = _weld(part)
+            parts.append(part)
+        if not any(k for p in parts for _a, _n, k in p.prims):
+            continue
+        level = merge(parts)
+        level.prims, at = [], 0
+        for p in parts:
+            level.prims += [(at + a, n, k) for a, n, k in p.prims]
+            at += len(p.triangles)
+        level.colours = np.concatenate([p.colours if p.colours is not None
+                                        else np.full((len(p.positions), 3), 0.6, np.float32) for p in parts])
+        model.levels[i] = level
+        got += 1
     return got
 
 
@@ -725,6 +899,12 @@ class Library:
                 got = models_of([r for r in recs if r.name in keys], dist)
                 if self.textures is not None:
                     for m in got.values():
+                        if not m.tree and all(r.fade is not None for g in m.sources for r in g):
+                            n = dress(m, self.textures, f, self.pictures)
+                            self.painted += n
+                            self.pictured += n
+                            if n:
+                                continue
                         self.painted += paint(m, self.textures, f)
                         self.pictured += picture_levels(m, self.textures, f, self.pictures)
             except (RefError, OSError, struct.error) as e:

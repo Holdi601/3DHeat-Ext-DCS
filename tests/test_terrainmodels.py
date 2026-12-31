@@ -244,6 +244,84 @@ def test_models_laid_with_their_own_pictures(tmp_path):
     assert doc["images"][src]["mimeType"] == "image/jpeg" and len(doc["images"]) == 3
 
 
+def _newer_theatre(tmp_path, signs="sign.png"):
+    """A theatre of the newer layout: a hotel (walls in tiled textures, a sign with a picture of its own, a coarser
+    level with a baked picture), materials in the table at the index's end."""
+    import zipfile
+
+    theatre = tmp_path / "N"
+    (theatre / "Models" / "Set").mkdir(parents=True)
+    walls, wf = sr.box(10, 20, 10)
+    sign, sf = sr.card(4, 2, 20)
+    far, ff = sr.box(10, 19, 10)
+    uv = np.array([[0.25, 0.5]] * 4 + [[0.75, 0.5]] * 4)
+    near, away = (0.0, 0.0, 700.0, 600.0), (600.0, 700.0, 9000.0, 8000.0)
+    fine = "VaryHouse5.1"
+    recs = [  # the file's order: the coarser level first
+        sr.Rec("hotel", far, ff, "VaryHouseLod5.1", "Building", uv=uv, number=0, fade=away),
+        sr.Rec("hotel", sign, sf, fine, "Building", uv=np.full((4, 2), 0.5), number=2, fade=near),
+        sr.Rec("hotel", np.concatenate([walls, walls]), np.concatenate([wf, wf + 8]), fine, "Building",
+               uv=np.zeros((16, 2)), number=1, fade=near),
+        # A number that leads to another shader's entry: no properties rather than wrong ones.
+        sr.Rec("shed", walls, wf, "VaryHouseLod5.1", "Building", uv=uv, number=1, fade=near),
+    ]
+    materials = [("VaryHouseLod5.1", "Building", {"diffuseTexture": "hotel.lod1.tif"}),
+                 (fine, "Building", {"fabric.diffuse": "tiles.tif", "shaderDefine": "USE_FABRIC"}),
+                 (fine, "Building", {"surfaceColorTexture": signs, "shaderDefine": "USE_COLOR|USE_AO"})]
+    ref = sr.write_ref(theatre / "Models" / "Set" / "Set.ref", recs, materials)
+    img = np.zeros((8, 8, 4), np.uint8)
+    img[:, :4] = (200, 40, 40, 255)
+    img[:, 4:] = (40, 40, 200, 255)
+    pattern = np.zeros((8, 8, 4), np.uint8)
+    pattern[::2] = (250, 250, 20, 255)
+    with zipfile.ZipFile(theatre / "Models" / "Set" / "Set.texture.zip", "w") as z:
+        z.writestr("hotel.lod1.tif.dds", _png(img))
+        z.writestr("sign.png.dds", _png(pattern))
+        z.writestr("white.png.dds", _png(np.full((8, 8, 4), 255, np.uint8)))
+    return theatre, ref
+
+
+def test_newer_theatres_name_their_textures_in_a_table(tmp_path):
+    _, ref = _newer_theatre(tmp_path)
+    far, sign, walls, shed = tm.read_ref(ref)
+    assert far.properties == {"diffuseTexture": "hotel.lod1.tif"}
+    assert tm.own_picture(far) == "hotel.lod1.tif" and tm.own_picture(sign) == "sign.png"
+    assert tm.own_picture(walls) == ""  # tiled detail textures only
+    assert shed.properties == {}
+    assert walls.fade == (0.0, 0.0, 700.0, 600.0) and far.fade == (600.0, 700.0, 9000.0, 8000.0)
+    # The parts that fade in together are one level, nearest first, each drawn as far as the game does.
+    m = tm.models_of([far, sign, walls])["hotel"]
+    assert m.triangles == [26, 12]
+    assert m.distances == [700.0, 9000.0]
+    assert tk.lod_distances(m) == ([700.0], "game")
+
+
+def test_newer_theatres_models_wear_their_own_pictures(tmp_path):
+    theatre, _ = _newer_theatre(tmp_path)
+    lib = tm.Library(theatre)
+    hotel = lib.load(["hotel"])["hotel"]
+    fine, far = hotel.levels
+    assert far.prims == [(0, 12, "hotel.lod1.tif")]
+    # The walls take the coarser level's baked picture, the sign keeps its own.
+    count = {}
+    for _a, n, k in fine.prims:
+        count[k] = count.get(k, 0) + n
+    assert count == {"hotel.lod1.tif": 24, "sign.png": 2}
+    assert len(fine.colours) == len(fine.positions) == len(fine.uv)
+    kind = tk.make_kind(hotel, np.zeros((1, 3)), np.array([[1.0, 0, 0]]), np.array([[0, 0, 1.0]]))
+    path = tmp_path / "n.glb"
+    glb.write(path, [], kinds=[kind], level="L", pictures=lib.pictures)
+    doc, _ = glb.read(path)
+    assert len(doc["images"]) == 2
+    assert all("material" in p for m in doc["meshes"] for p in m["primitives"])
+
+
+def test_a_one_colour_picture_gives_way_to_the_coarser_levels(tmp_path):
+    theatre, _ = _newer_theatre(tmp_path, signs="white.png")
+    fine = tm.Library(theatre).load(["hotel"])["hotel"].levels[0]
+    assert {k for _a, _n, k in fine.prims} == {"hotel.lod1.tif"}
+
+
 def test_rotations_are_exact_and_upright():
     h = np.radians([0.0, 90.0, 30.0])
     x = np.stack([np.cos(h), np.zeros(3), np.sin(h)], 1)
