@@ -85,6 +85,9 @@ def test_area_levels_made_before_the_manifest_are_not_new(dcs, tmp_path, capsys)
     level = out / "Alpha" / "r1" / "Alpha-r1.glb"
     level.write_bytes(glb(b"glTF"))
     (out / "Alpha.layouts.json").write_text("{}", encoding="utf-8")
+    # Both files are written within one tick of the clock: say which is newer, never leave it to the disk.
+    src = SPEC.games[0].maps(dcs)[0].sources[0].stat().st_mtime_ns
+    os.utime(level, ns=(src + 1_000_000_000, src + 1_000_000_000))
     maps = status(capsys)["maps"]
     assert [(m["id"], m["state"], m.get("untracked")) for m in maps] == [("Alpha", "current", True)]
     os.utime(level, (1, 1))
