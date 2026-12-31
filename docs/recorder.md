@@ -122,6 +122,8 @@ within 200 m. [All the columns](https://github.com/Holdi601/3DHeat/blob/main/doc
 
 - Everything in these rows is worked out, never told by DCS (`Inferred` is `inferred`). `missCalc` 1: also the weapon's
   end is, because it was gone between two samples.
+- Ground and buildings: the game itself flew the weapon, so its recorded path was free. Only the stretch after its last
+  sample is worked out; such a row at a unit that was not flying carries `missLevel` 0 (not checked against the map).
 - They are exact to about 5 m: the path is joined straight between samples, and a unit's box follows from its kind
   (aircraft, helicopter, vehicle, person, ship), not from its model.
 - A unit DCS reported hit within half a second is no near miss. A weapon with no side and no known launcher gives no rows.

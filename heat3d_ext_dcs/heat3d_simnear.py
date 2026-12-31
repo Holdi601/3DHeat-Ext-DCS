@@ -182,12 +182,23 @@ class Near:
     calc: bool
     near: float
     burst: int
+    #: Its last stretch is worked out and nothing says what stood there (`missLevel` 0). The rest of a path is recorded: a
+    #: wall in the way would have ended it. In the air there is none.
+    unchecked: bool = False
 
 
 class SimNear:
-    """Samples and removals of every object in time order; `out` fills with what the shots narrowly missed."""
+    """
+    Samples and removals of every object in time order; `out` fills with what the shots narrowly missed.
 
-    def __init__(self) -> None:
+    `shell`, `weapon`: "near" and the farthest written. `same`: a removal this soon after the last sample has the weapon's
+    end in that sample (seconds; negative: never, the recording writes the removal a frame after the end). `jitter`: how
+    much longer than that frame a falling shell may still have taken to the ground.
+    """
+
+    def __init__(self, shell: tuple[float, float] = SHELL_LIMIT, weapon: tuple[float, float] = WEAPON_LIMIT, same: float = SAME,
+                 jitter: float = 0.1) -> None:
+        self.shell, self.weapon, self.same, self.jitter = shell, weapon, same, jitter
         self.counts: dict[str, int] = {"shots": 0, "through": 0}
         self.units: dict[Hashable, Unit] = {}
         self.shots: dict[Hashable, Shot] = {}
@@ -200,7 +211,9 @@ class SimNear:
         self.out: list[Near] = []
 
     def sample(self, key: Hashable, t: float, x: float, y: float, z: float, type_: str, team: str, info: Any,
-               attitude: tuple[float, float, float] | None = None, shooter: str = "", muzzle: Vec | None = None) -> None:
+               attitude: tuple[float, float, float] | None = None, shooter: str = "", muzzle: Vec | None = None,
+               velocity: Vec | None = None) -> None:
+        """An object at a moment. A weapon's `velocity` at its first sample, where known: one gone before a second still flew."""
         if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(t)):
             return
         at = (x, y, z if math.isfinite(z) else 0.0)
@@ -236,8 +249,10 @@ class SimNear:
         kind = kind_of(type_)
         if kind in ("weapon", "shell"):
             self.counts["shots"] += 1
-            self.shots[key] = Shot(key, info, team, shooter, kind == "shell", SHELL_LIMIT if kind == "shell" else WEAPON_LIMIT,
+            self.shots[key] = Shot(key, info, team, shooter, kind == "shell", self.shell if kind == "shell" else self.weapon,
                                    muzzle or at, t, at)
+            if velocity is not None:
+                self.shots[key].v, self.shots[key].n = velocity, 2
             return
         body = body_of(type_)
         if body is None:
@@ -320,7 +335,7 @@ class SimNear:
         """A shot is over: whom it narrowly missed."""
         if w.n < 2 or not w.team or w.gone is None:
             return
-        own = w.gone - w.t <= SAME
+        own = w.gone - w.t <= self.same
         # What it still flew, unsampled: up to the frame it was gone in.
         more = 0.0 if own else min(1.0, w.gone - w.t)
         if more > 0:
@@ -344,11 +359,11 @@ class SimNear:
             self.counts[miss.kind] = self.counts.get(miss.kind, 0) + 1
             self.out.append(Near(w.key, w.info, u.key, u.info, w.shooter, t, b.at, close, w.start, impact, miss,
                                  "target" if i == 0 and not w.hit else "bystander", calc, min(1.0, miss.distance / w.limit[0]),
-                                 self._burst(w, u, t)))
+                                 self._burst(w, u, t), calc and miss.kind != "cover" and not _flying(u)))
 
     def _ended(self, w: Shot, u: Unit, b: Best, own: bool, more: float) -> tuple[hp.Miss, Vec | None, Vec | None, bool, float] | None:
         """The miss of a shot nearest at its very end."""
-        flying = u.air and math.sqrt(sum(v * v for v in u.v)) > 0.5
+        flying = _flying(u)
         floor = b.at[2] + u.body.bottom
         e: Vec | None = None
         t = w.t
@@ -359,7 +374,7 @@ class SimNear:
                 e = w.at
         elif not flying and w.v[2] < 0 and w.at[2] >= floor:
             s = (floor - w.at[2]) / w.v[2]
-            if s <= more + 0.1:  # a frame's jitter allowed
+            if s <= more + self.jitter:
                 e, t = (w.at[0] + w.v[0] * s, w.at[1] + w.v[1] * s, floor), w.t + s
         if e is not None:
             at = u.place(t)
@@ -387,6 +402,10 @@ class SimNear:
         return n
 
 
+def _flying(u: Unit) -> bool:
+    return u.air and math.sqrt(sum(v * v for v in u.v)) > 0.5
+
+
 # ------------------------------------------------------------------ the Tacview table's rows
 
 #: What a `nearmiss` row takes over from the last row of the unit it is about.
@@ -395,7 +414,7 @@ WHO = ("Object", "Name", "Type", "Pilot", "Group", "Country", "Coalition", "Colo
 
 #: The columns the rows bring beside the table's own, for a schema written before the rows are known: a value of each kind.
 COLUMNS: dict[str, Any] = {"other": "x", "WeaponName": "x", "ShooterVehicle": "x", "fromX": 0.0, "fromY": 0.0, "fromZ": 0.0,
-                           **{c: "x" if k == "s" else 0.0 for c, k in hp.COLUMNS.items()}}
+                           **{c: "x" if k == "s" else 0.0 for c, k in hp.COLUMNS.items()}, "missLevel": 0.0}
 
 
 class TableNear:
@@ -496,4 +515,6 @@ class TableNear:
         row.update(zip(("fromX", "fromY", "fromZ"), m.start))
         found = hp.Found(m.victim, m.miss, m.t, hp.Pose(*m.at), m.close, m.role, m.near, m.burst)  # type: ignore[arg-type]
         row.update(hp.columns(found, m.calc, m.impact))
+        if m.unchecked:
+            row["missLevel"] = 0
         return row
