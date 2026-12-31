@@ -26,7 +26,7 @@ PIXELS = 36_000_000
 #: Pixels a side a model's picture is read at.
 SIDE = 512
 #: Bytes a vertex of the ground takes in the file: place, colour, picture coordinates and two triangles.
-VERTEX = 50
+VERTEX = 52
 
 
 def shrink(pictures: dict, pixels: int = PIXELS) -> int:

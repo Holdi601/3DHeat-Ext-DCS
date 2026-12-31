@@ -15,7 +15,8 @@ one.
 - Airfields (their taxiway files' boxes, `MARGIN` metres around) and runways keep the game's own triangles.
 - The land and the flat sea share their blocks, so the shore of one is the shore of the other.
 
-Two passes over the tiles, each tile alone in memory: `measure` (how far off every block is), then `build`.
+Two passes over the tiles, a few neighbouring ones (`BATCH`) in memory at a time: `measure` (how far off every block
+is), then `build`.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ RUNWAY = CLASSES.index("runway")
 #: How strongly a block's vertex is drawn to the middle of those it replaces, where the planes leave it free (flat ground).
 HOLD = 1e-3
 _BITS = 29
+#: Vertices read at a time (a theatre has 25,000 tiles of 2,000 vertices: one by one, the calls cost more than the work).
+BATCH = 100_000
 
 
 def _reduce(key: np.ndarray, *cols: tuple[np.ndarray, Callable]) -> list[np.ndarray]:
@@ -124,23 +127,52 @@ class Ground:
         self.water = water
         self.zones = [(x0 - MARGIN, z0 - MARGIN, x1 + MARGIN, z1 + MARGIN) for x0, z0, x1, z1 in zones]
         self.tiles = [t for t in surface.ground_tiles if region is None or region.touches(t.world_bounds())]
+        self.batches = self._batches()
+        self._kept = 0  # vertices kept as they are
         #: Per size (doublings 1..STEPS): the blocks' keys, and how far off a plane each is (never less than a part).
         self.keys: list[np.ndarray] = []
         self.off: list[np.ndarray] = []
         self.exact = np.zeros(0, np.int64)
         self._cls: list[np.ndarray] = []
-        self._gone: list[np.ndarray] = []  # what the tolerance has to pass for a vertex of each size to go
 
-    def _tile(self, tile):
-        """A tile's vertices, its triangles inside the region with their classes, and which are sea."""
-        p = self.surface.positions(tile)
-        tri, kinds = self.surface.ground(tile)
-        sea = (kinds & SEA) != 0
+    def _batches(self) -> list[list]:
+        """The tiles in groups of neighbours: strips of 40 km, each from west to east."""
+        def place(t):
+            b = t.world_bounds()
+            return (b[0] // 40_000, b[2])
+
+        out, n = [], BATCH
+        for t in sorted(self.tiles, key=place):
+            if n + t.vertex_count > BATCH:
+                out.append([])
+                n = 0
+            out[-1].append(t)
+            n += t.vertex_count
+        return out
+
+    def _read(self, i: int):
+        """Batch `i`: its vertices, triangles, their classes, which are sea and which inside the region, and per vertex the
+        bounds of its tile (x0, z0, x1, z1)."""
+        p, tri, sea, cls, box, at = [], [], [], [], [], 0
+        for tile in self.batches[i]:
+            q = self.surface.positions(tile)
+            t, kinds = self.surface.ground(tile)
+            if len(self._cls) <= i:
+                cls.append(classify(self.surface, tile, t))
+            p.append(q)
+            tri.append(t.astype(np.int64) + at)
+            sea.append((kinds & SEA) != 0)
+            b = tile.world_bounds()
+            box.append(np.broadcast_to([b[0], b[2], b[3], b[5]], (len(q), 4)))
+            at += len(q)
+        p, tri, sea, box = (np.concatenate(v) for v in (p, tri, sea, box))
+        if cls:
+            self._cls.append(np.concatenate(cls))
         use = np.ones(len(tri), bool)
         if self.region is not None:
             c = p[tri].mean(axis=1)
             use = self.region.holds(c[:, 0], c[:, 2])
-        return p, tri, sea, use & (self.water | self.seabed | ~sea)
+        return p, tri, self._cls[i], sea, use & (self.water | self.seabed | ~sea), box
 
     @staticmethod
     def _cells(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -160,15 +192,17 @@ class Ground:
 
         land, wet = of(use & ~sea), of(use & sea)
         exact = of(use & (cls == RUNWAY))
+        lo, hi = p.min(0), p.max(0)
         for x0, z0, x1, z1 in self.zones:
+            if hi[0] < x0 or lo[0] > x1 or hi[2] < z0 or lo[2] > z1:
+                continue
             exact |= (p[:, 0] >= x0) & (p[:, 0] <= x1) & (p[:, 2] >= z0) & (p[:, 2] <= z1)
         used = land | wet
         return used, exact & used, wet & ~land
 
-    def _shape(self, tile, p, tri, sea, use, cls, deep):
-        """The tile's vertices around its middle (the sea flat), that middle, and each one's quadric and area."""
-        b = tile.world_bounds()
-        mid = np.array([(b[0] + b[3]) / 2, 0.0, (b[2] + b[5]) / 2])
+    def _shape(self, p, tri, sea, use, cls, deep):
+        """The vertices around their middle (the sea flat), that middle, and each one's quadric and area."""
+        mid = (p.min(0) + p.max(0)) / 2 * (1, 0, 1)
         q = p - mid
         if not self.seabed:
             q[deep, 1] = 0.0
@@ -186,19 +220,19 @@ class Ground:
         """How far off a plane every block of every size is."""
         found: list[list[tuple]] = [[] for _ in range(STEPS)]
         exact_cells = []
-        for i, tile in enumerate(self.tiles):
+        self._cls, self._kept = [], 0
+        for i in range(len(self.batches)):
             if progress:
-                progress(i, len(self.tiles))
-            p, tri, sea, use = self._tile(tile)
-            cls = classify(self.surface, tile, tri)
-            self._cls.append(cls)
+                progress(i, len(self.batches))
+            p, tri, cls, sea, use, _box = self._read(i)
             used, exact, deep = self._marks(p, tri, sea, use, cls)
             at = np.flatnonzero(used)
             if not len(at):
                 continue
-            q, mid, quad, area = self._shape(tile, p, tri, sea, use, cls, deep)
+            q, mid, quad, area = self._shape(p, tri, sea, use, cls, deep)
             q, quad, area, exact = q[at], quad[at], area[at], exact[at]
             ix, iz = self._cells(p[at])
+            self._kept += int(exact.sum())
             if exact.any():
                 exact_cells.append(np.unique(self._key(ix[exact], iz[exact], 0)))
             base = self._key(ix, iz, 0)
@@ -220,9 +254,9 @@ class Ground:
                 else:
                     found[k - 1].append((keys, off.astype(np.float32)))
         if progress:
-            progress(len(self.tiles), len(self.tiles))
+            progress(len(self.batches), len(self.batches))
         self.exact = np.unique(np.concatenate(exact_cells)) if exact_cells else np.zeros(0, np.int64)
-        self.keys, self.off, self._gone = [], [], []
+        self.keys, self.off = [], []
         for k in range(1, STEPS + 1):
             rows = found[k - 1]
             key = np.concatenate([r[0] for r in rows]) if rows else np.zeros(0, np.int64)
@@ -246,7 +280,7 @@ class Ground:
 
     def count(self, tolerance: float) -> int:
         """About how many vertices are left when blocks may be `tolerance` metres off."""
-        left = int(self._children[self.off[0] > tolerance].sum())
+        left = self._kept + int(self._children[self.off[0] > tolerance].sum())
         for k in range(STEPS):
             fits = self.off[k] <= tolerance
             if k + 1 < STEPS:
@@ -286,20 +320,19 @@ class Ground:
     def build(self, name: str, tolerance: float, progress: Callable[[int, int], None] | None = None) -> Level:
         """The level with blocks up to `tolerance` metres off a plane."""
         level = Level(name, tiles=len(self.tiles))
-        sums: list[tuple] = []  # per tile: its blocks' keys, the settled ones' places, which are settled
-        open_: list[tuple] = []  # per tile: the blocks a neighbour shares: key, sums, corner, side
-        own: list[np.ndarray] = []  # per tile: the vertices kept as they are
+        sums: list[tuple] = []  # per batch: its blocks' keys, the settled ones' places, which are settled
+        open_: list[tuple] = []  # per batch: the blocks a neighbour shares: key, sums, corner, side
+        own: list[np.ndarray] = []  # per batch: the vertices kept as they are
         tris: list[tuple] = []
-        for i, tile in enumerate(self.tiles):
+        for i in range(len(self.batches)):
             if progress:
-                progress(i, len(self.tiles))
-            p, tri, sea, use = self._tile(tile)
-            cls = self._cls[i]
+                progress(i, len(self.batches))
+            p, tri, cls, sea, use, box = self._read(i)
             used, _exact, deep = self._marks(p, tri, sea, use, cls)
             at = np.flatnonzero(used)
             if not len(at):
                 continue
-            q, mid, quad, _area = self._shape(tile, p, tri, sea, use, cls, deep)
+            q, mid, quad, _area = self._shape(p, tri, sea, use, cls, deep)
             q, quad = q[at], quad[at]
             ix, iz = self._cells(p[at])
             size = self._sizes(ix, iz, tolerance)
@@ -317,9 +350,9 @@ class Ground:
             total = np.stack([np.bincount(inv, q[merged, a], n) for a in range(3)], 1) - corner * count[:, None]
             side = BASE * 2.0**kk
             # A block the neighbouring tile has a part of is settled when all parts are in; the others here.
-            b = tile.world_bounds()
+            b = box[at[merged][first]]
             low = corner + mid
-            inside = (low[:, 0] > b[0]) & (low[:, 2] > b[2]) & (low[:, 0] + side < b[3]) & (low[:, 2] + side < b[5])
+            inside = (low[:, 0] > b[:, 0]) & (low[:, 2] > b[:, 1]) & (low[:, 0] + side < b[:, 2]) & (low[:, 2] + side < b[:, 3])
             place = np.zeros((n, 3))
             if inside.any():
                 mean = total[inside] / count[inside][:, None]
@@ -328,7 +361,7 @@ class Ground:
             open_.append((keys[out_], np.concatenate([block[out_], total[out_], count[out_][:, None]], 1), low[out_], side[out_]))
             sums.append((keys, place.astype(np.float64)[inside], inside))
             own.append(q[~merged] + mid)
-            # The tile's own numbering: its merged vertices, then the kept ones.
+            # The batch's own numbering: its merged vertices, then the kept ones.
             number = np.full(len(p), -1, np.int64)
             number[at[merged]] = inv
             number[at[~merged]] = len(keys) + np.arange(int((~merged).sum()))
@@ -342,7 +375,7 @@ class Ground:
             keep = alive[np.sort(first)]
             tris.append((t[keep].astype(np.uint32), c[keep], len(sums) - 1))
         if progress:
-            progress(len(self.tiles), len(self.tiles))
+            progress(len(self.batches), len(self.batches))
         if not sums:
             return level
         shared = np.concatenate([o[0] for o in open_])

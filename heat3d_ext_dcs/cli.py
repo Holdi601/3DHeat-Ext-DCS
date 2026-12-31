@@ -218,7 +218,7 @@ def _progress():
         now = time.monotonic()
         if now - last[0] > 5 or i == n:
             last[0] = now
-            print(f"  tile {i} of {n}", flush=True)
+            print(f"  {i} of {n}", flush=True)
 
     return progress
 
