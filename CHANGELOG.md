@@ -2,6 +2,14 @@
 
 ## 0.18.0 (unreleased)
 
+- **Buildings and trees have their own pictures on every map.** Until now this worked on Caucasus and Nevada, and for
+  part of the Persian Gulf. Extract your maps again to get it.
+- **The very big maps load.** Sinai, Afghanistan and Iraq come out below 2 GB, with their towns, trees and airfields.
+  Iraq was too big to open before.
+- **The Nile and the Tigris lie between their banks.** They were drawn up to 60 m too low.
+
+### Details
+
 - Levels: the theatre's models in their own pictures on every theatre, not only Caucasus and Nevada. The newer theatres
   name their textures in a table at the end of the model file, and their level of detail distances in the model file
   itself; both are read now. Signs, mosaics and pools keep their own picture, and a model's parts that belong together
