@@ -207,10 +207,23 @@ class Scene5:
         self._f.seek(self.data_start + offset)
         return np.frombuffer(self._f.read(nbytes), dtype)
 
-    def instances(self, touches=None, models: set[int] | None = None) -> Instances:
+    def placements(self, touches=None):
+        """Node by node: the placements' models, positions (float64 n x 3, world metres) and sizes."""
+        for node in self.nodes:
+            if touches is not None and not touches(node.bounds):
+                continue
+            n = node.count
+            mod = (self._read(*(node.streams.get("TYPE_OPTIONS") or node.streams["TYPE"]), "<u4") & 0xFFFF).astype(np.uint16)
+            p = self._read(*node.streams["P"], "<f4").reshape(n, 3).astype(np.float64) + node.translation
+            seed = node.streams.get("SEED_SCALE")
+            size = placement_scale(self._read(*seed, "<u4")) if seed and seed[0] == n * 4 else np.ones(n, np.float32)
+            yield mod, p, size
+
+    def instances(self, touches=None, models: set[int] | None = None, pick=None) -> Instances:
         """
         Placements of the nodes whose bounds `touches(bounds)` accepts (all
-        when None), of the models in `models` (all when None).
+        when None), of the models in `models` (all when None), that `pick(model, position, SEED_SCALE)`
+        selects (a mask; every one when None).
         """
         mods, pos, xs, zs, sizes = [], [], [], [], []
         for node in self.nodes:
@@ -224,6 +237,12 @@ class Scene5:
                 continue
             if int(mod.max()) >= len(self.models):
                 raise FormatError(f"{self.path.name}: a placement names a model the file does not list")
+            if pick is not None:
+                seed = node.streams.get("SEED_SCALE")
+                keep &= pick(mod, self._read(*node.streams["P"], "<f4").reshape(n, 3).astype(np.float64) + node.translation,
+                             self._read(*seed, "<u4") if seed and seed[0] == n * 4 else None)
+                if not keep.any():
+                    continue
             p = self._read(*node.streams["P"], "<f4").reshape(n, 3)[keep].astype(np.float64) + node.translation
             if "AXIS" in node.streams:
                 ax = (self._read(*node.streams["AXIS"], "<u2").reshape(n, 6)[keep].astype(np.float32) - 32768.0) / 32767.0

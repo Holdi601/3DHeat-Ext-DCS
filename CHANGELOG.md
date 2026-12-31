@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.18.0 (unreleased)
+
+- Levels: the theatre's models in their own pictures on every theatre, not only Caucasus and Nevada. The newer theatres
+  name their textures in a table at the end of the model file, and their level of detail distances in the model file
+  itself; both are read now. Signs, mosaics and pools keep their own picture, and a model's parts that belong together
+  are one level of detail (a hotel's signs were taken for its farthest shape before).
+- `level --max-gb`: a whole big theatre in a size that loads (docs/level.md). Airfields keep the game's own triangles,
+  mountains, shores and towns stay fine, flat desert is thinned; buildings and big things first, then what is near an
+  airfield. The program uses it for the theatres it used to thin to 50 m everywhere.
+- A whole theatre's model pictures are made small enough to leave the ground's picture its own size in the viewer.
+
 ## 0.17.0
 
 - **Buildings and trees have their own pictures.** This works on Caucasus and Nevada, and for part of the Persian

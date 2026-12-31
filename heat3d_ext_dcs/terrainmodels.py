@@ -655,7 +655,7 @@ def facade(fine: Piece, coarse: Piece, size: float) -> Piece:
     return out
 
 
-def picture_levels(model: Model, textures: "Textures", near: Path | None, pictures: dict) -> int:
+def picture_levels(model: Model, textures: "Textures", near: Path | None, pictures: dict, side: int = PICTURE_SIDE) -> int:
     """Lay the model's levels with their own pictures (`Piece.prims`, `pictures` collects them by name): a tree's
     leaves and bark their atlases (cut out by their alpha), a level with a diffuse texture that texture, and a
     building's finest levels (tiled detail textures in the game) the picture of its nearest coarser level that has
@@ -663,7 +663,7 @@ def picture_levels(model: Model, textures: "Textures", near: Path | None, pictur
     if not model.sources or model.stand_in:
         return 0
     got = 0
-    side = TREE_PICTURE_SIDE if model.tree else PICTURE_SIDE
+    side = min(side, TREE_PICTURE_SIDE) if model.tree else side
     for i, recs in enumerate(model.sources):
         piece = model.levels[i]
         runs, at = [], 0
@@ -713,7 +713,7 @@ def _weld(p: Piece) -> Piece:
                  np.asarray(p.uv, np.float32)[first], None if p.colours is None else np.asarray(p.colours, np.float32)[first], p.prims)
 
 
-def dress(model: Model, textures: "Textures", near: Path | None, pictures: dict) -> int:
+def dress(model: Model, textures: "Textures", near: Path | None, pictures: dict, side: int = PICTURE_SIDE) -> int:
     """A newer theatre's model (`_faded_model`) in its pictures: each part of a level its own (`own_picture`), a part
     without one the picture of the next coarser level (`facade`). `pictures` collects them by name; the vertex colours
     are the texels under the vertices, for whoever draws without pictures. Returns the levels that got a picture."""
@@ -727,7 +727,7 @@ def dress(model: Model, textures: "Textures", near: Path | None, pictures: dict)
         for r in model.sources[i]:
             part = Piece(r.piece.positions, r.piece.triangles, r.piece.uv)
             name = own_picture(r)
-            img = picture(textures, name, near, PICTURE_SIDE) if part.uv is not None else None
+            img = picture(textures, name, near, side) if part.uv is not None else None
             # A plain one-colour picture (`white.png`: a roof tinted by the game) says less than the coarser level's.
             plain = img is not None and coarse is not None and int(np.ptp(img[:, :, :3], axis=(0, 1)).max()) <= 4
             if img is not None and not plain:
@@ -858,7 +858,9 @@ def model_files(theatre: Path) -> list[Path]:
 class Library:
     """A theatre's models by name, read from its `.ref` files on first use (only the models asked for)."""
 
-    def __init__(self, theatre: Path, files: list[Path] | None = None, colours: bool = True):
+    def __init__(self, theatre: Path, files: list[Path] | None = None, colours: bool = True,
+                 side: int = PICTURE_SIDE):
+        self.side = side  # pixels a side a picture is read at, at most
         self.files = files if files is not None else model_files(theatre)
         self.textures = Textures(theatre) if colours else None
         self.painted = 0  # levels coloured from a texture
@@ -900,13 +902,13 @@ class Library:
                 if self.textures is not None:
                     for m in got.values():
                         if not m.tree and all(r.fade is not None for g in m.sources for r in g):
-                            n = dress(m, self.textures, f, self.pictures)
+                            n = dress(m, self.textures, f, self.pictures, self.side)
                             self.painted += n
                             self.pictured += n
                             if n:
                                 continue
                         self.painted += paint(m, self.textures, f)
-                        self.pictured += picture_levels(m, self.textures, f, self.pictures)
+                        self.pictured += picture_levels(m, self.textures, f, self.pictures, self.side)
             except (RefError, OSError, struct.error) as e:
                 self.errors[f.name] = f"{type(e).__name__}: {e}"
                 got = {}

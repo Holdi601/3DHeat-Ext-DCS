@@ -100,9 +100,16 @@ def cmd_level(args) -> int:
     started = time.monotonic()
     built = objects = None
     mode = "none" if args.no_buildings else args.objects
+    fields_read = airfields.read(t.folder / "AirfieldsTaxiways")
+    if args.max_gb:
+        return _write(args, t, name, region, proj, out, started, *_fill(args, t, name, region, mode, fields_read), fields_read)
     if t.scene is not None and mode == "models":
         try:
             objects = _objects(t, region, trees=not args.no_trees)
+            if region is None:
+                from . import budget
+
+                budget.shrink(objects["pictures"])
         except (FormatError, OSError, struct.error) as e:
             print(f"{t.name}: the theatre's models not read, buildings drawn as boxes: {e}", file=sys.stderr)
     if t.scene is not None and mode != "none":
@@ -130,16 +137,8 @@ def cmd_level(args) -> int:
                         file=sys.stderr,
                     )
                     return 1
-                last = [0.0]
-
-                def progress(i: int, n: int) -> None:
-                    now = time.monotonic()
-                    if now - last[0] > 5 or i == n:
-                        last[0] = now
-                        print(f"  tile {i} of {n}", flush=True)
-
                 level = build(s, name, region=region, cell=cell, seabed=args.seabed, water=not args.no_water,
-                              progress=progress)
+                              progress=_progress())
         except FormatError as e:
             print(f"{t.name}: not readable: {e}", file=sys.stderr)
             return 1
@@ -180,6 +179,57 @@ def cmd_level(args) -> int:
         cell = min(MAX_CELL, cell * 2 if cell else THIN_FIRST)
         print(f"{t.name}: past the 4 GiB one .glb holds at {f'{was:g} m cells' if was else 'full detail'}; "
               f"thinned to {cell:g} m cells", flush=True)
+    return _write(args, t, name, region, proj, out, started, level, kinds, objects, built,
+                  {"parts": parts, "cell": cell, "buildings_in": buildings_in, "objects_in": objects_in,
+                   "trees_in": trees_in}, fields_read)
+
+
+def _fill(args, t, name: str, region: Region | None, mode: str, fields_read: list):
+    """`--max-gb`: the level that fills the size asked for (`budget`), as `_write` takes it."""
+    from . import budget
+
+    def say(m: str) -> None:
+        print(m, flush=True)
+
+    zones = [a.box for a in fields_read]
+    objects, kinds = None, []
+    if t.scene is not None and mode == "models":
+        try:
+            objects = budget.objects(t, region, not args.no_trees, zones, args.max_placed, say)
+            kinds = objects["kinds"]
+        except (FormatError, OSError, struct.error) as e:
+            print(f"{t.name}: the theatre's models not read: {e}", file=sys.stderr)
+    whole = min(args.max_gb * 1e9, glb.LIMIT)
+    room = max(whole - glb.size([], kinds), whole * budget.GROUND)
+    with Surface5(t.surface) as s:
+        level, tolerance = budget.ground(s, name, room, region=region, seabed=args.seabed, water=not args.no_water,
+                                         airfields=zones, progress=_progress(), say=say)
+    how = {"parts": level.parts(), "cell": 0, "buildings_in": bool(kinds), "objects_in": bool(kinds),
+           "trees_in": any(k.prefix == "plants" for k in kinds),
+           "thinned": {"max_gb": args.max_gb, "off_m": round(max(tolerance, 0.0), 3), "blocks_m": [50, 1600],
+                       "whole": "runways and airfields: the game's own triangles"}}
+    return level, kinds, objects, None, how
+
+
+def _progress():
+    last = [0.0]
+
+    def progress(i: int, n: int) -> None:
+        now = time.monotonic()
+        if now - last[0] > 5 or i == n:
+            last[0] = now
+            print(f"  tile {i} of {n}", flush=True)
+
+    return progress
+
+
+def _write(args, t, name: str, region: Region | None, proj, out: Path, started: float, level, kinds: list,
+           objects: dict | None, built: dict | None, how: dict, fields_read: list) -> int:
+    """The level's .glb and .json. `how`: its ground and box parts, and how they were made to fit."""
+    if not level.triangle_count:
+        print(f"{t.name}: nothing inside the region", file=sys.stderr)
+        return 1
+    parts, objects_in, trees_in = how["parts"], how["objects_in"], how["trees_in"]
     path = out / f"{name}.glb"
     ground_colour = None
     if not args.class_colours:
@@ -205,7 +255,7 @@ def cmd_level(args) -> int:
             on_land += y is not None and y > -1.0
         places.append(row)
     fields = []
-    for a in airfields.read(t.folder / "AirfieldsTaxiways"):
+    for a in fields_read:
         if region is not None and not region.holds(a.x, a.z):
             continue
         y = ground_height(level, a.x, a.z)
@@ -239,8 +289,9 @@ def cmd_level(args) -> int:
         "bounds": bounds,
         "bounds_latlon": corners,
         "region": None if region is None else {"x": [region.x0, region.x1], "z": [region.z0, region.z1]},
-        "cell": cell,
-        "buildings_in_glb": buildings_in,
+        "cell": how["cell"],
+        "thinned": how.get("thinned"),
+        "buildings_in_glb": how["buildings_in"],
         "seabed": args.seabed,
         "tiles": level.tiles,
         "triangles": {"ground": sum(len(p.triangles) for p in level.ground),
@@ -375,6 +426,7 @@ def _objects_json(o: dict, in_glb: bool, trees: bool) -> dict:
         "tree_sizes": _tree_sizes(ks),
         "without_a_model": dict(o["missing"].most_common(40)),
         "unreadable_files": o["errors"],
+        "budget": o.get("budget"),
     }
 
 
@@ -569,6 +621,11 @@ def main(argv: list[str] | None = None) -> int:
                    "(the same as --objects none)")
     p.add_argument("--class-colours", action="store_true",
                    help="colour the ground by class only, not with the land's own colour where the theatre has it")
+    p.add_argument("--max-gb", type=float, default=0.0,
+                   help="a whole theatre in at most about this many GB (1.8 loads anywhere the page runs): the ground "
+                   "thinned where nothing is lost, the biggest things and those near airfields kept")
+    p.add_argument("--max-placed", type=int, default=20_000_000,
+                   help="with --max-gb: how many placed things at most (default 20000000)")
     p.add_argument("--force", action="store_true", help="export a very large map whole at full detail")
     p.add_argument("--projection", nargs=3, type=float, metavar=("LON0", "FE", "FN"),
                    help="the theatre's Transverse Mercator constants, for one this tool does not know (see fit)")

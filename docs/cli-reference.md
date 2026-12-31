@@ -55,7 +55,8 @@ options:
 usage: heat3d-dcs-maps level [-h] -o OUT [--dcs DCS] [--name NAME] [--cell CELL]
                              [--around LAT LON KM | --bounds X0 Z0 X1 Z1] [--seabed]
                              [--no-water] [--objects {models,boxes,none}] [--no-trees]
-                             [--no-buildings] [--class-colours] [--force]
+                             [--no-buildings] [--class-colours] [--max-gb MAX_GB]
+                             [--max-placed MAX_PLACED] [--force]
                              [--projection LON0 FE FN]
                              theatre
 
@@ -82,6 +83,12 @@ options:
                         --objects none)
   --class-colours       colour the ground by class only, not with the land's own
                         colour where the theatre has it
+  --max-gb MAX_GB       a whole theatre in at most about this many GB (1.8 loads
+                        anywhere the page runs): the ground thinned where nothing is
+                        lost, the biggest things and those near airfields kept
+  --max-placed MAX_PLACED
+                        with --max-gb: how many placed things at most (default
+                        20000000)
   --force               export a very large map whole at full detail
   --projection LON0 FE FN
                         the theatre's Transverse Mercator constants, for one this tool
@@ -155,4 +162,4 @@ Parts of the test level (each named `<part>:<Level>`): `ground`, `water` (a thea
 
 ### `<name>.json`
 
-Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `buildings_in_glb`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `ground_colour`, `towns_on_land`, `towns`, `airfields`, `buildings`, `objects`, `glb_bytes`, `seconds`.
+Top-level keys: `tool`, `version`, `written`, `theatre`, `level`, `source`, `coordinates`, `projection`, `bounds`, `bounds_latlon`, `region`, `cell`, `thinned`, `buildings_in_glb`, `seabed`, `tiles`, `triangles`, `classes`, `colours`, `ground_colour`, `towns_on_land`, `towns`, `airfields`, `buildings`, `objects`, `glb_bytes`, `seconds`.

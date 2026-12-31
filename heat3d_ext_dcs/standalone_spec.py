@@ -17,8 +17,8 @@ from pathlib import Path
 from . import __version__
 from .app.spec import Check, GameSpec, Input, MapSource, Spec, Task
 
-#: A theatre above this many vertices at full detail is thinned to `THIN` metres for a one-click export.
-THIN = 50.0
+#: A theatre above `cli.LARGE` vertices at full detail fills this many GB for a one-click export (`level --max-gb`).
+MAX_GB = 1.8
 
 
 def _find(given: str | None) -> Path | None:
@@ -57,8 +57,8 @@ def _extract(dcs: Path, m: MapSource, out: Path, log) -> list[Path]:
     with Surface5(m.sources[0]) as s:
         need = estimate_vertices(s, None)
     if need > cli.LARGE:
-        log(f"{m.id}: {need / 1e6:.0f} M vertices at full detail; thinned to {THIN:g} m cells")
-        argv += ["--cell", str(THIN)]
+        log(f"{m.id}: {need / 1e6:.0f} M vertices at full detail; made to fit {MAX_GB:g} GB")
+        argv += ["--max-gb", str(MAX_GB)]
     code = cli.main(argv)
     if code != 0:
         raise RuntimeError(f"heat3d-dcs-maps level exited {code}")
@@ -243,7 +243,7 @@ SPEC = Spec(
         key="dcs", label="DCS World", find=_find, subdir="dcs", build=_build,
         maps=_maps, extract=_extract,
         existing_outputs=_existing,
-        output_version="0.17.0",
+        output_version="0.18.0",
         platforms=("windows-x64", "linux-x64"),
         **_content_hooks(contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items),
     )],

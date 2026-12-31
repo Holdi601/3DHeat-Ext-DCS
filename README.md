@@ -146,6 +146,7 @@ where it is otherwise. Exit status: 0 done; 1 failed (or too large, or for
 | `--name NAME` | the level's name (default: the theatre's) |
 | `--around LAT LON KM` / `--bounds X0 Z0 X1 Z1` | only a square around a point / a box in DCS metres |
 | `--cell M` | thin the mesh to *M* metres (default 0: the game's own triangles) |
+| `--max-gb GB` | a whole theatre in at most about this many GB: detail where it matters, the biggest things first |
 | `--seabed`, `--no-water` | keep the sea floor; leave out the flat sea |
 | `--objects models\|boxes\|none` | the placed objects as the theatre's own models in their levels of detail (default), buildings as boxes, or none |
 | `--no-trees`, `--no-buildings` | leave out the trees and bushes; leave out every object (`--objects none`) |

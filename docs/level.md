@@ -10,6 +10,7 @@ heat3d-dcs-maps level <theatre> -o <folder> [--dcs FOLDER] [--name NAME]
                       [--around LAT LON KM | --bounds X0 Z0 X1 Z1] [--cell M]
                       [--seabed] [--no-water] [--objects models|boxes|none]
                       [--no-trees] [--no-buildings] [--force]
+                      [--max-gb GB [--max-placed N]]
                       [--projection LON0 FE FN]
 ```
 
@@ -50,6 +51,8 @@ A region of the same synthetic theatre, by DCS metres:
 | `--objects` | `models` | the scene's placed objects: `models` draws houses, hangars, bridges, fences, poles, wires, trees and bushes as the theatre's own models in their levels of detail ([The level files](output.md#objects)); `boxes` draws the buildings as plain boxes (the look before 0.14.0); `none` leaves them out |
 | `--no-trees` | off | with `--objects models`: leave out the trees and bushes (most of a theatre's placements) |
 | `--no-buildings` | off | the same as `--objects none` |
+| `--max-gb GB` | off | a whole theatre in at most about this many GB ([Size](#a-whole-theatre-that-loads)); 1.8 is what the program's own window uses for the big ones |
+| `--max-placed N` | `20000000` | with `--max-gb`: how many placed things at most |
 | `--force` | off | export a very large map whole at full detail |
 | `--projection LON0 FE FN` | the theatre's | Transverse Mercator constants for a theatre this tool does not know ([fit](fit.md)) |
 
@@ -78,8 +81,24 @@ mission read onto the board, not with the theatre.
 The game's mesh is adaptive - open sea in triangles kilometres across, coasts
 and roads in a few metres. A small theatre is a few million triangles; the big
 ones are tens of millions of vertices. Above 30 million vertices to read, `level`
-stops (exit status 1) and asks for a region, a thinner mesh (`--cell 50`) or
-`--force`.
+stops (exit status 1) and asks for a region, a size to fill (`--max-gb 1.8`), a
+thinner mesh (`--cell 50`) or `--force`.
+
+### A whole theatre that loads
+
+`--max-gb` makes a whole theatre fit a size instead of failing at it. It is what
+the program uses for a big theatre when you pick it in the window.
+
+- **Ground:** airfields and runways keep the game's own triangles. Everywhere else
+  vertices are joined block by block, 50 m to 1,600 m wide: a block is as large as
+  its ground stays flat. Mountains, shores, roads and towns stay fine; open desert
+  gets a few large triangles. How far off that is, is in the `.json` (`thinned.off_m`).
+- **Things on it:** at most `--max-placed`. Buildings and big things come first, and
+  everything within 25 km of an airfield counts for more. Forests get thinner
+  evenly. What was left out is counted in the `.json` (`objects.budget`).
+- **A building without a model file** is a plain box.
+
+For every fence and every tree, build a region.
 
 The theatre's objects add to that: each model is stored once per level of detail, each placement as 28 bytes
 (position and turn). A theatre places millions of trees; one `.glb` holds at most 4 GiB, and past it the trees are
@@ -94,6 +113,7 @@ not found (the theatres found are listed).
 heat3d-dcs-maps level <theatre> -o levels                                       # whole, full detail
 heat3d-dcs-maps level <theatre> --around <lat> <lon> 12 -o levels --name Part   # a 24 km square
 heat3d-dcs-maps level <theatre> --bounds 1000 2000 1390 2390 -o levels          # a box in DCS metres
+heat3d-dcs-maps level <theatre> --max-gb 1.8 -o levels                          # whole, a size that loads
 heat3d-dcs-maps level <theatre> --cell 50 -o levels                             # whole, thinned to 50 m
 heat3d-dcs-maps level <theatre> --no-buildings --no-water -o levels             # the ground alone
 heat3d-dcs-maps level <theatre> --around <lat> <lon> 5 --no-trees -o levels     # objects, no trees

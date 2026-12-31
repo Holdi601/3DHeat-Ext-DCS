@@ -123,6 +123,10 @@ which draws them in the game's towns instead of the mapped buildings, and under 
 drawn per family, where the ranges came from and the models placed without a shape in the files.
 `--no-trees` leaves the trees and bushes out; `--no-buildings` (or `--objects none`) every object.
 
+A level made with [`--max-gb`](level.md#a-whole-theatre-that-loads) says in its `.json` how far its ground is off
+(`thinned`) and what was left out (`objects.budget`: the trees and buildings placed and drawn, and the 40 models with the
+most placements left out). It has no list of every building.
+
 `<name>.json` also records the source file, its size and date, the tiles
 read, the triangle count per class, and how many of the theatre's towns land
 on the ground - a check of the projection that should read "N of N".

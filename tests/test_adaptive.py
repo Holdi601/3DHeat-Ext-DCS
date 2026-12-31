@@ -1,0 +1,137 @@
+"""The ground within a size budget: blocks of different sizes, no cracks, airfields as they are."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from heat3d_ext_dcs import adaptive
+from heat3d_ext_dcs.level import CLASSES
+
+
+class Tile:
+    def __init__(self, positions, tri, kinds, cls):
+        self.p, self.tri, self.kinds, self.cls = positions, tri, kinds, cls
+        self.vertex_count = len(positions)
+
+    def world_bounds(self):
+        return (*self.p.min(0), *self.p.max(0))
+
+
+class Surface:
+    """Tiles of made-up ground, read the way `Surface5` hands them out."""
+
+    def __init__(self, tiles):
+        self.ground_tiles = tiles
+
+    def positions(self, t):
+        return t.p.copy()
+
+    def ground(self, t):
+        return t.tri, t.kinds
+
+
+def height(x, z):
+    """Flat in the west, hills in the east."""
+    return np.where(x > 6000, 120 * np.sin(x / 300) * np.cos(z / 260), 3.0) + 5.0
+
+
+def tile(x0, z0, n=65, step=100.0, sea_below=None, road_z=None):
+    ax = np.arange(n) * step
+    x, z = np.meshgrid(x0 + ax, z0 + ax, indexing="ij")
+    p = np.stack([x.ravel(), height(x, z).ravel(), z.ravel()], 1)
+    a = (np.arange(n - 1)[:, None] * n + np.arange(n - 1)).ravel()
+    tri = np.concatenate([np.stack([a, a + 1, a + n], 1), np.stack([a + 1, a + n + 1, a + n], 1)])
+    mid = p[tri].mean(1)
+    sea = np.zeros(len(tri), bool) if sea_below is None else mid[:, 2] < sea_below
+    cls = np.zeros(len(tri), np.uint8)
+    if road_z is not None:
+        cls[(mid[:, 2] > road_z) & (mid[:, 2] < road_z + step)] = CLASSES.index("road")
+    cls[sea] = 0
+    if sea_below is not None:
+        p[p[:, 2] < sea_below, 1] = -20.0
+        p[p[:, 2] == sea_below, 1] = 0.0
+    return Tile(p, tri, sea.astype(np.uint32), cls)
+
+
+@pytest.fixture(autouse=True)
+def _classes(monkeypatch):
+    monkeypatch.setattr(adaptive, "classify", lambda surface, t, tri: t.cls)
+
+
+def _edges(prims):
+    """How many triangles use each edge, by the places of its ends."""
+    count = {}
+    for p in prims:
+        q = np.round(p.positions[:, [0, 2]].astype(np.float64), 2)
+        for t in p.triangles:
+            c = [tuple(q[i]) for i in t]
+            for a, b in ((0, 1), (1, 2), (2, 0)):
+                e = tuple(sorted((c[a], c[b])))
+                count[e] = count.get(e, 0) + 1
+    return count
+
+
+def _level(tiles, share, **kw):
+    g = adaptive.Ground(Surface(tiles), **kw)
+    g.measure()
+    full = sum(t.vertex_count for t in tiles)
+    tol = g.tolerance(int(full * share))
+    return g, g.build("T", tol), full
+
+
+def test_the_flat_goes_first_and_the_hills_stay():
+    tiles = [tile(0, 0), tile(6400, 0)]
+    g, lv, full = _level(tiles, 0.35)
+    p = np.concatenate([q.positions for q in lv.ground])
+    flat, hills = p[p[:, 0] < 5500], p[p[:, 0] > 6500]
+    assert len(p) <= 0.4 * full
+    assert len(hills) > 10 * len(flat)
+    # The hills are still where they were: every vertex left lies near the ground it stands for.
+    assert np.abs(hills[:, 1] - height(hills[:, 0], hills[:, 2])).max() < 25
+
+
+def test_no_cracks_between_blocks_or_tiles():
+    tiles = [tile(0, 0), tile(6400, 0), tile(0, 6400), tile(6400, 6400)]
+    _, lv, _ = _level(tiles, 0.3)
+    size = 12800
+    open_edges = [e for e, n in _edges(lv.ground).items() if n == 1]
+    assert open_edges
+    # An edge with one triangle only is on the map's outer edge, never inside.
+    inside = [e for e in open_edges if all(1700 < v < size - 1700 for c in e for v in c)]
+    assert inside == []
+
+
+def test_an_airfield_keeps_the_games_own_triangles():
+    tiles = [tile(0, 0), tile(6400, 0)]
+    _, lv, _ = _level(tiles, 0.1, zones=[(2000.0, 2000.0, 3000.0, 3000.0)])
+    p = np.concatenate([q.positions for q in lv.ground])
+    in_zone = (p[:, 0] >= 1600) & (p[:, 0] <= 3400) & (p[:, 2] >= 1600) & (p[:, 2] <= 3400)
+    whole = {(float(x), float(z)) for x in range(1600, 3401, 100) for z in range(1600, 3401, 100)}
+    assert whole <= {(float(a), float(b)) for a, b in p[in_zone][:, [0, 2]]}
+
+
+def test_roads_and_shores_stay_finer_than_the_plain_around_them():
+    plain = _level([tile(0, 0)], 0.05)[1]
+    g, lv, _ = _level([tile(0, 0, road_z=3000.0)], 0.12)
+    assert lv.classes["road"] > 0
+    road = next(q for q in lv.ground if q.label == "road")
+    assert np.abs(road.positions[:, 2] - 3050).max() <= 130
+    assert sum(len(q.positions) for q in lv.ground) > sum(len(q.positions) for q in plain.ground)
+
+
+def test_land_and_sea_meet_at_the_same_shore():
+    g, lv, _ = _level([tile(0, 0, sea_below=2500.0)], 0.12)
+    sea = lv.water[0].positions
+    land = np.concatenate([q.positions for q in lv.ground])
+    assert np.all(sea[:, 1] == 0)
+    shore = {(float(x), float(z)) for x, z in sea[sea[:, 2] > 2400][:, [0, 2]]}
+    assert shore and shore <= {(float(x), float(z)) for x, z in land[:, [0, 2]]}
+    assert land[:, 2].min() >= 2400
+
+
+def test_a_budget_nothing_exceeds_keeps_the_smallest_blocks():
+    t = tile(0, 0, n=20)
+    g, lv, full = _level([t], 2.0)
+    assert g.tolerance(full * 2) == -1.0
+    assert sum(len(q.triangles) for q in lv.ground) == len(t.tri)
