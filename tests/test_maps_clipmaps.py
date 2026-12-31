@@ -241,6 +241,24 @@ def test_land_without_a_picture_takes_the_colour_of_the_land_beside_it(tmp_path)
     assert np.abs(picture - rgb[0].astype(int)).max() <= 20
 
 
+def test_filler_beside_picture_in_one_tile_is_a_hole(tmp_path):
+    """A coarser level lays a filler tile and the land beside it into one tile."""
+    t = tmp_path / "Theatre"
+    write_clipmap(t / "clipmaps" / "colortexture" / "4m" / "f.tif.clipmap", 4.0, 0, 0, 2,
+                  lambda k, i, j: ((40, 43, 51), (150, 120, 60)))
+    rgb, got = landcolour.find(t).sample(np.array([100.0, 900.0]), np.full(2, 500.0), 4.0)
+    assert got.tolist() == [False, True] and rgb[1, 0] > 120
+
+
+def test_dark_grain_of_a_picture_is_not_filler():
+    im = np.random.default_rng(1).integers(20, 60, (64, 64, 3)).astype(np.uint8)
+    im[20:24, 20:24] = 40
+    assert clipmap._filler_part(im) is None
+    im[32:48, 32:48] = 40
+    part = clipmap._filler_part(im)
+    assert part[32:48, 32:48].all() and part.sum() == 16 * 16 + 4 * 4
+
+
 def test_bad_clipmap_is_skipped(tmp_path):
     t = tmp_path / "Theatre"
     bad = t / "clipmaps" / "colortexture" / "4m" / "x.tif.clipmap"

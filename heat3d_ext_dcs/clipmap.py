@@ -46,6 +46,29 @@ def _filler(im: np.ndarray) -> bool:
     return int(first.max() - first.min()) <= 14 and int(np.ptp(im.reshape(-1, 3), axis=0).max()) <= 3
 
 
+def _filler_part(im: np.ndarray, big: int = 16, small: int = 4) -> np.ndarray | None:
+    """Where a tile that also holds picture is filler (H, W), or None: the coarser levels of a clipmap lay a filler
+    tile and its neighbours into one. A filler colour is what a whole block of `big` pixels holds without any grain;
+    what is that colour is taken in blocks of `small`, so that a dark pixel of the picture stays."""
+    h, w = im.shape[:2]
+    if h % big or w % big:
+        return None
+
+    def blocks(n: int) -> tuple[np.ndarray, np.ndarray]:
+        q = im.reshape(h // n, n, w // n, n, 3)
+        return q.min((1, 3)).astype(int), q.max((1, 3)).astype(int)
+
+    lo, hi = blocks(big)
+    flat = ((hi - lo).max(-1) <= 3) & (np.ptp(lo, axis=-1) <= 14)
+    if not flat.any():
+        return None
+    lo4, hi4 = blocks(small)
+    out = np.zeros(lo4.shape[:2], bool)
+    for c in np.unique(lo[flat], axis=0):
+        out |= (np.abs(lo4 - c).max(-1) <= 3) & (np.abs(hi4 - c).max(-1) <= 3)
+    return out.repeat(small, 0).repeat(small, 1)
+
+
 class ClipFile:
     """One `.clipmap`: its header and tile tables (the tiles are read when asked for)."""
 
@@ -209,6 +232,10 @@ class ClipmapColour(ColourSource):
             if self._cached > CACHE_BYTES:
                 self._cache.clear()
                 self._cached = 0
+            if im is not None:
+                hole = _filler_part(im)
+                if hole is not None:
+                    im = np.ma.masked_array(im, np.repeat(hole[..., None], 3, 2))
             self._cache[key] = im
             self._cached += 0 if im is None else im.nbytes
         return self._cache[key]
@@ -266,6 +293,10 @@ class ClipmapColour(ColourSource):
                     continue
                 s = inv == q
                 pts = sel[s]
-                out[pts] = im[np.clip(w[s] % cf.side, 0, cf.side - 1), np.clip(u[s] % cf.side, 0, cf.side - 1)]
+                px = im[np.clip(w[s] % cf.side, 0, cf.side - 1), np.clip(u[s] % cf.side, 0, cf.side - 1)]
+                if isinstance(px, np.ma.MaskedArray):
+                    there = ~np.ma.getmaskarray(px)[:, 0]
+                    pts, px = pts[there], px.data[there]
+                out[pts] = px
                 got[pts] = True
         return out, got
