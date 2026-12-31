@@ -135,3 +135,14 @@ def test_a_budget_nothing_exceeds_keeps_the_smallest_blocks():
     g, lv, full = _level([t], 2.0)
     assert g.tolerance(full * 2) == -1.0
     assert sum(len(q.triangles) for q in lv.ground) == len(t.tri)
+
+
+def test_a_mesh_already_sparse_keeps_its_ridges():
+    # One vertex a block fits any plane: what counts is the ground around it (2026-12-31: mountains lost 5 m).
+    t = tile(6400, 0, n=33, step=200.0)
+    flat = tile(-6400, 0, n=65, step=100.0)
+    _, lv, _ = _level([t, flat], 0.3)
+    p = np.concatenate([q.positions for q in lv.ground])
+    hills = p[p[:, 0] > 6500]
+    assert len(hills) > 0.75 * t.vertex_count
+    assert np.abs(hills[:, 1] - height(hills[:, 0], hills[:, 2])).max() < 12

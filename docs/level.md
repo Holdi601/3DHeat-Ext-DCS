@@ -91,7 +91,7 @@ the program uses for a big theatre when you pick it in the window.
 
 - **Ground:** airfields and runways keep the game's own triangles. Everywhere else
   vertices are joined block by block, 50 m to 1,600 m wide: a block is as large as
-  its ground stays flat. Mountains, shores, roads and towns stay fine; open desert
+  one vertex can stand for its ground within a tolerance. Mountains, shores, roads and towns stay fine; open desert
   gets a few large triangles. How far off that is, is in the `.json` (`thinned.off_m`).
 - **Things on it:** at most `--max-placed`. Buildings and big things come first, and
   everything within 25 km of an airfield counts for more. Forests get thinner

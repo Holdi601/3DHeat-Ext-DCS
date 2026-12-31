@@ -3,12 +3,16 @@ A whole theatre's ground within a size budget: fine where it matters, coarse whe
 
 One cell size for a whole theatre (`level.cluster`) spends most of its triangles on flat desert and still ruins every
 runway. Here every vertex is moved to one per block, as there, but the blocks differ in size (`BASE` metres times a
-power of two): a block is as large as its ground stays within a tolerance of a plane, and the tolerance is the one
-that meets the budget. Moving vertices alone never opens a crack between a large block and a small one.
+power of two): a block is as large as its one vertex can still stand for the ground there within a tolerance, and the
+tolerance is the one that meets the budget. Moving vertices alone never opens a crack between a large block and a small
+one.
 
+- How far off a block is, is measured with quadrics (Garland and Heckbert; Lindstrom's clustering with them): the
+  distances of the block's vertex from the planes of all triangles around the vertices it replaces, and the vertex goes
+  where they are least: onto a ridge, not beside it.
+- The line where two kinds of ground meet (a shore, the edge of a road, a town or inland water) counts as an upright
+  plane, so the line stays where it is (`EDGE`).
 - Airfields (their taxiway files' boxes, `MARGIN` metres around) and runways keep the game's own triangles.
-- Blocks with a shore, a road, a railway, a town or inland water count as at least `FEATURE` metres off, more the
-  larger they are, so they stay smaller than their height alone asks for.
 - The land and the flat sea share their blocks, so the shore of one is the shore of the other.
 
 Two passes over the tiles, each tile alone in memory: `measure` (how far off every block is), then `build`.
@@ -28,12 +32,12 @@ BASE = 50.0
 STEPS = 5
 #: Metres around an airfield's points that keep the game's own triangles.
 MARGIN = 400.0
-#: How far off (m) a block with a feature counts at least, per doubling.
-FEATURE = (0.0, 0.8, 2.5, 8.0, 25.0, 80.0)
+#: How much a metre a shore or a road's edge moves sideways counts against a metre the ground moves up or down, squared.
+EDGE = 0.02
 FEATURES = tuple(CLASSES.index(c) for c in ("road", "rail", "town", "water"))
 RUNWAY = CLASSES.index("runway")
-#: A shore or road vertex says where its block's one vertex goes (the others hardly count).
-PULL = 50.0
+#: How strongly a block's vertex is drawn to the middle of those it replaces, where the planes leave it free (flat ground).
+HOLD = 1e-3
 _BITS = 29
 
 
@@ -47,18 +51,66 @@ def _reduce(key: np.ndarray, *cols: tuple[np.ndarray, Callable]) -> list[np.ndar
     return [k[first]] + [f.reduceat(c[order], first) for c, f in cols]
 
 
-def _off_plane(inv: np.ndarray, n: int, x: np.ndarray, z: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Per group, the root mean square distance (m, in height) of its points from their best plane."""
-    c = np.bincount(inv, minlength=n).astype(np.float64)
-    mean = lambda v: np.bincount(inv, v, n) / c  # noqa: E731
-    dx, dz, dy = (v - mean(v)[inv] for v in (x, z, y))
-    xx, zz, yy = mean(dx * dx), mean(dz * dz), mean(dy * dy)
-    xz, xy, zy = mean(dx * dz), mean(dx * dy), mean(dz * dy)
-    det = xx * zz - xz * xz
-    flat = det <= 1e-9 * np.maximum(xx * zz, 1e-9)  # all on one line: no plane, the height itself counts
-    det = np.where(flat, 1.0, det)
-    a, b = (xy * zz - zy * xz) / det, (zy * xx - xy * xz) / det
-    return np.sqrt(np.maximum(np.where(flat, yy, yy - a * xy - b * zy), 0.0))
+def _quadrics(p: np.ndarray, tri: np.ndarray, group: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per vertex the quadric of its triangles' planes (n x 10: xx xy xz yy yz zz, x y z, 1) and their area. `group`: per
+    triangle the kind of ground; an edge between two kinds adds an upright plane (a tile's own edge is none)."""
+    n = len(p)
+    a, b, c = p[tri[:, 0]], p[tri[:, 1]], p[tri[:, 2]]
+    normal = np.cross(b - a, c - a)
+    twice = np.linalg.norm(normal, axis=1)
+    normal /= np.maximum(twice, 1e-12)[:, None]
+    area = twice / 2
+    planes = [(normal, -(normal * a).sum(1), area, tri[:, i]) for i in range(3)]
+    # The edges between two kinds of ground.
+    e = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]).astype(np.int64)
+    e.sort(axis=1)
+    key = e[:, 0] * n + e[:, 1]
+    g = np.tile(group.astype(np.int16), 3)
+    order = np.argsort(key, kind="stable")
+    same = key[order[1:]] == key[order[:-1]]
+    line = np.zeros(len(key), bool)
+    line[order[1:][same & (g[order[1:]] != g[order[:-1]])]] = True
+    if line.any():
+        u, v = e[line, 0], e[line, 1]
+        d = p[v] - p[u]
+        long = np.hypot(d[:, 0], d[:, 2])
+        up = np.stack([-d[:, 2], np.zeros(len(d)), d[:, 0]], 1) / np.maximum(long, 1e-9)[:, None]
+        for i in (u, v):
+            planes.append((up, -(up * p[u]).sum(1), EDGE * long * long, i))
+    q = np.zeros((n, 10))
+    for m, d, w, at in planes:
+        four = (m[:, 0], m[:, 1], m[:, 2], d)
+        for k, (i, j) in enumerate(((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2), (0, 3), (1, 3), (2, 3), (3, 3))):
+            q[:, k] += np.bincount(at, w * four[i] * four[j], n)
+    weight = sum(np.bincount(tri[:, i], area, n) for i in range(3))
+    return q, weight
+
+
+def _moved(q: np.ndarray, o: np.ndarray) -> np.ndarray:
+    """The quadrics seen from the points `o` (n x 3) as origin."""
+    x, y, z = o.T
+    xx, xy, xz, yy, yz, zz, bx, by, bz, c = q.T
+    nx, ny, nz = bx + xx * x + xy * y + xz * z, by + xy * x + yy * y + yz * z, bz + xz * x + yz * y + zz * z
+    return np.stack([xx, xy, xz, yy, yz, zz, nx, ny, nz, c + x * (bx + nx) + y * (by + ny) + z * (bz + nz)], 1)
+
+
+def _best(q: np.ndarray, mean: np.ndarray, side: np.ndarray) -> np.ndarray:
+    """Per block (its low corner as origin, `side` metres wide) the place least off its quadric: near `mean` where that
+    leaves it free, never out of the block."""
+    xx, xy, xz, yy, yz, zz, bx, by, bz, _ = q.T
+    hold = HOLD * (xx + yy + zz) + 1e-9
+    m = np.stack([np.stack([xx + hold, xy, xz], 1), np.stack([xy, yy + hold, yz], 1), np.stack([xz, yz, zz + hold], 1)], 1)
+    r = np.stack([hold * mean[:, 0] - bx, hold * mean[:, 1] - by, hold * mean[:, 2] - bz], 1)
+    p = np.linalg.solve(m, r[:, :, None])[:, :, 0]
+    for a in (0, 2):
+        p[:, a] = np.clip(p[:, a], 0, side)
+    # The height that fits the place, now that it may have been moved back into the block.
+    p[:, 1] = (hold * mean[:, 1] - by - xy * p[:, 0] - yz * p[:, 2]) / (yy + hold)
+    return p
+
+
+def _cost(q: np.ndarray, p: np.ndarray) -> np.ndarray:
+    return np.maximum(_moved(q, p)[:, 9], 0.0)
 
 
 class Ground:
@@ -100,21 +152,35 @@ class Ground:
         return ((ix >> k) << _BITS) | (iz >> k)
 
     def _marks(self, p, tri, sea, use, cls):
-        """Per vertex: used at all, on a shore or a feature's triangle, on a runway or an airfield."""
-        n = len(p)
-
+        """Per vertex: used at all, on a runway or an airfield, under the sea only."""
         def of(sel):
-            m = np.zeros(n, bool)
+            m = np.zeros(len(p), bool)
             m[tri[sel].ravel()] = True
             return m
 
         land, wet = of(use & ~sea), of(use & sea)
-        feature = (land & wet) | of(use & np.isin(cls, FEATURES))
         exact = of(use & (cls == RUNWAY))
         for x0, z0, x1, z1 in self.zones:
             exact |= (p[:, 0] >= x0) & (p[:, 0] <= x1) & (p[:, 2] >= z0) & (p[:, 2] <= z1)
         used = land | wet
-        return used, feature & used, exact & used, wet & ~land
+        return used, exact & used, wet & ~land
+
+    def _shape(self, tile, p, tri, sea, use, cls, deep):
+        """The tile's vertices around its middle (the sea flat), that middle, and each one's quadric and area."""
+        b = tile.world_bounds()
+        mid = np.array([(b[0] + b[3]) / 2, 0.0, (b[2] + b[5]) / 2])
+        q = p - mid
+        if not self.seabed:
+            q[deep, 1] = 0.0
+        group = np.where(sea, 100, np.where(np.isin(cls, FEATURES + (RUNWAY,)), cls, 0))
+        quad, area = _quadrics(q, tri[use], group[use])
+        return q, mid, quad, area
+
+    @staticmethod
+    def _corner(ix: np.ndarray, iz: np.ndarray, mid: np.ndarray) -> np.ndarray:
+        """The low corners (from `mid`) of the cells `ix`, `iz` of `BASE` metres."""
+        half = 1 << (_BITS - 1)
+        return np.stack([(ix - half) * BASE - mid[0], np.zeros(len(ix)), (iz - half) * BASE - mid[2]], 1)
 
     def measure(self, progress: Callable[[int, int], None] | None = None) -> None:
         """How far off a plane every block of every size is."""
@@ -126,27 +192,31 @@ class Ground:
             p, tri, sea, use = self._tile(tile)
             cls = classify(self.surface, tile, tri)
             self._cls.append(cls)
-            used, feature, exact, deep = self._marks(p, tri, sea, use, cls)
+            used, exact, deep = self._marks(p, tri, sea, use, cls)
             at = np.flatnonzero(used)
             if not len(at):
                 continue
-            q, feature, exact = p[at], feature[at], exact[at]
-            y = np.where(deep[at] & (not self.seabed), 0.0, q[:, 1])
-            ix, iz = self._cells(q)
+            q, mid, quad, area = self._shape(tile, p, tri, sea, use, cls, deep)
+            q, quad, area, exact = q[at], quad[at], area[at], exact[at]
+            ix, iz = self._cells(p[at])
             if exact.any():
                 exact_cells.append(np.unique(self._key(ix[exact], iz[exact], 0)))
             base = self._key(ix, iz, 0)
             for k in range(1, STEPS + 1):
-                keys, inv = np.unique(self._key(ix, iz, k), return_inverse=True)
+                keys, first, inv = np.unique(self._key(ix, iz, k), return_index=True, return_inverse=True)
                 inv = inv.reshape(-1)
-                off = _off_plane(inv, len(keys), q[:, 0], q[:, 2], y)
-                has = np.bincount(inv, feature, len(keys)) > 0
-                off = np.where(has, np.maximum(off, FEATURE[k]), off)
-                off[np.bincount(inv, exact, len(keys)) > 0] = np.inf
+                n = len(keys)
+                corner = self._corner(ix[first] >> k << k, iz[first] >> k << k, mid)
+                count = np.bincount(inv, minlength=n)
+                mean = np.stack([np.bincount(inv, q[:, a], n) / count for a in range(3)], 1) - corner
+                block = _moved(np.stack([np.bincount(inv, quad[:, a], n) for a in range(10)], 1), corner)
+                off = np.sqrt(_cost(block, _best(block, mean, BASE * 2**k)) / np.maximum(np.bincount(inv, area, n), 1e-6))
+                off[count == 1] = 0.0  # one vertex alone stays where it is
+                off[np.bincount(inv, exact, n) > 0] = np.inf
                 if k == 1:
-                    ub, first = np.unique(base, return_index=True)
-                    n = np.bincount(inv[first], minlength=len(keys))
-                    found[0].append((keys, off.astype(np.float32), n.astype(np.int64)))
+                    _, one = np.unique(base, return_index=True)
+                    parts = np.bincount(inv[one], minlength=n)
+                    found[0].append((keys, off.astype(np.float32), parts.astype(np.int64)))
                 else:
                     found[k - 1].append((keys, off.astype(np.float32)))
         if progress:
@@ -216,7 +286,8 @@ class Ground:
     def build(self, name: str, tolerance: float, progress: Callable[[int, int], None] | None = None) -> Level:
         """The level with blocks up to `tolerance` metres off a plane."""
         level = Level(name, tiles=len(self.tiles))
-        sums: list[tuple] = []  # per tile: the keys of its merged vertices, their weighted sums
+        sums: list[tuple] = []  # per tile: its blocks' keys, the settled ones' places, which are settled
+        open_: list[tuple] = []  # per tile: the blocks a neighbour shares: key, sums, corner, side
         own: list[np.ndarray] = []  # per tile: the vertices kept as they are
         tris: list[tuple] = []
         for i, tile in enumerate(self.tiles):
@@ -224,24 +295,39 @@ class Ground:
                 progress(i, len(self.tiles))
             p, tri, sea, use = self._tile(tile)
             cls = self._cls[i]
-            used, feature, _exact, deep = self._marks(p, tri, sea, use, cls)
+            used, _exact, deep = self._marks(p, tri, sea, use, cls)
             at = np.flatnonzero(used)
             if not len(at):
                 continue
-            q = p[at]
-            if not self.seabed:
-                q[deep[at], 1] = 0.0
-            ix, iz = self._cells(q)
+            q, mid, quad, _area = self._shape(tile, p, tri, sea, use, cls, deep)
+            q, quad = q[at], quad[at]
+            ix, iz = self._cells(p[at])
             size = self._sizes(ix, iz, tolerance)
             merged = size >= 0
             k = size[merged]
             key = ((k + 1) << (2 * _BITS)) | self._key(ix[merged], iz[merged], k)
-            keys, inv = np.unique(key, return_inverse=True)
+            keys, first, inv = np.unique(key, return_index=True, return_inverse=True)
             inv = inv.reshape(-1)
-            w = np.where(feature[at][merged], PULL, 1.0)
-            sums.append((keys, *(np.bincount(inv, w * q[merged, a], len(keys)) for a in range(3)),
-                         np.bincount(inv, w, len(keys))))
-            own.append(q[~merged])
+            n = len(keys)
+            kk = k[first]
+            bx, bz = ix[merged][first] >> kk << kk, iz[merged][first] >> kk << kk
+            corner = self._corner(bx, bz, mid)
+            block = _moved(np.stack([np.bincount(inv, quad[merged, a], n) for a in range(10)], 1), corner)
+            count = np.bincount(inv, minlength=n)
+            total = np.stack([np.bincount(inv, q[merged, a], n) for a in range(3)], 1) - corner * count[:, None]
+            side = BASE * 2.0**kk
+            # A block the neighbouring tile has a part of is settled when all parts are in; the others here.
+            b = tile.world_bounds()
+            low = corner + mid
+            inside = (low[:, 0] > b[0]) & (low[:, 2] > b[2]) & (low[:, 0] + side < b[3]) & (low[:, 2] + side < b[5])
+            place = np.zeros((n, 3))
+            if inside.any():
+                mean = total[inside] / count[inside][:, None]
+                place[inside] = np.where((count[inside] == 1)[:, None], mean, _best(block[inside], mean, side[inside])) + low[inside]
+            out_ = ~inside
+            open_.append((keys[out_], np.concatenate([block[out_], total[out_], count[out_][:, None]], 1), low[out_], side[out_]))
+            sums.append((keys, place.astype(np.float64)[inside], inside))
+            own.append(q[~merged] + mid)
             # The tile's own numbering: its merged vertices, then the kept ones.
             number = np.full(len(p), -1, np.int64)
             number[at[merged]] = inv
@@ -259,9 +345,21 @@ class Ground:
             progress(len(self.tiles), len(self.tiles))
         if not sums:
             return level
-        key, sx, sy, sz, sw = _reduce(np.concatenate([s[0] for s in sums]),
-                                      *((np.concatenate([s[a] for s in sums]), np.add) for a in range(1, 5)))
-        pos = np.concatenate([np.stack([sx / sw, sy / sw, sz / sw], 1), *own])
+        shared = np.concatenate([o[0] for o in open_])
+        order = np.argsort(shared, kind="stable")
+        shared = shared[order]
+        head = np.flatnonzero(np.concatenate([[True], shared[1:] != shared[:-1]])) if len(shared) else np.zeros(0, np.int64)
+        done = np.zeros((0, 3))
+        if len(head):
+            total = np.add.reduceat(np.concatenate([o[1] for o in open_])[order], head, axis=0)
+            low, side = (np.concatenate([o[a] for o in open_])[order][head] for a in (2, 3))
+            mean = total[:, 10:13] / total[:, 13:]
+            done = np.where(total[:, 13:] == 1, mean, _best(total[:, :10], mean, side)) + low
+        key = np.concatenate([shared[head]] + [k[i] for k, _p, i in sums])
+        order = np.argsort(key)
+        key = key[order]
+        pos = np.concatenate([np.concatenate([done] + [p for _k, p, _i in sums])[order], *own])
+        del open_, done
         start = len(key) + np.concatenate([[0], np.cumsum([len(o) for o in own])])
         tri, cls = [], []
         for t, c, i in tris:
