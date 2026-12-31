@@ -61,7 +61,7 @@ def box_model(name: str, box: np.ndarray) -> terrainmodels.Model:
 
 def objects(t, region, trees: bool, airfields: list, most: int = MOST, say=lambda m: None) -> dict:
     """The scene's heaviest placements as instanced kinds (as `cli._objects`), and what was left out."""
-    lib = terrainmodels.Library(t.folder, side=SIDE)
+    lib = terrainmodels.Library(t.folder, side=SIDE, lean=True)
     with Scene5(t.scene) as sc:
         where = lib.where()
         names, boxes = sc.models, sc.boxes
@@ -82,8 +82,6 @@ def objects(t, region, trees: bool, airfields: list, most: int = MOST, say=lambd
         inst = sc.instances(touches=None if region is None else region.touches, pick=choice)
     kept = np.bincount(inst.model, minlength=len(names))
     models = lib.load([names[m] for m in np.flatnonzero(kept) if file[m]])
-    for m in models.values():
-        m.sources = None
     boxed = set()
     for m in np.flatnonzero(kept):
         if low[m] not in models and built[m]:
