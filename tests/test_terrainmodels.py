@@ -504,3 +504,22 @@ def test_trees_are_drawn_at_their_placements_size(tmp_path):
     # All at the model's size: no SCALE written at all.
     same = Instances(inst.model, inst.position, inst.x_axis, inst.z_axis, np.ones(3, np.float32))
     assert all(k.scale is None for k in tk.kinds(same, names, models)[0])
+
+
+def test_the_nearest_wall_is_the_one_a_full_search_finds():
+    rng = np.random.default_rng(5)
+    unit = lambda v: v / np.linalg.norm(v, axis=1, keepdims=True)  # noqa: E731
+    axes = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]], float)
+    cc, cf = rng.uniform(-20, 20, (300, 3)), rng.uniform(-22, 22, (2000, 3))
+    nc = unit(axes[rng.integers(5, size=300)] + rng.normal(0, 0.2, (300, 3)))
+    nf = unit(np.concatenate([axes[rng.integers(5, size=1000)], rng.normal(size=(1000, 3))]))
+    use, size = np.arange(5, 300), 45.0
+    got = tm._nearest_wall(cf, nf, cc, nc, use, size)
+
+    def cost(k):
+        rel = cf[:, None] - cc[k][:, :] if k.ndim == 2 else cf - cc[k]
+        n = nc[k]
+        return np.abs((rel * n).sum(-1)) + 0.25 * np.linalg.norm(rel, axis=-1) + size * (1 - (nf[:, None] * n if k.ndim == 2 else nf * n).sum(-1))
+
+    best = np.min([cost(np.full(len(cf), j)) for j in use], axis=0)
+    np.testing.assert_allclose(cost(got), best, atol=1e-3)

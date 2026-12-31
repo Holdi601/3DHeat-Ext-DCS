@@ -579,6 +579,58 @@ def picture(textures: "Textures", name: str, near: Path | None, side: int) -> np
     return textures._images[key]
 
 
+#: `_nearest_wall`'s shortcut: a coarse triangle turned less than this toward an axis is left out for the fine ones
+#: facing along it (their normals are within 54.8 degrees of the axis), and what facing that far away costs at least.
+_TOWARD = 0.2
+_AWAY = 1 - float(np.cos(np.arccos(_TOWARD) - np.arccos(1 / np.sqrt(3))))
+
+
+def _nearest_wall(cf: np.ndarray, nf: np.ndarray, cc: np.ndarray, nc: np.ndarray, use: np.ndarray, size: float) -> np.ndarray:
+    """Per fine triangle (centre, unit normal) the coarse one of `use` that costs least: the distance to its plane, a
+    quarter of the distance to its centre, and the model's `size` for facing another way. A landmark has 100,000 fine
+    triangles and thousands of coarse ones, so each fine one is first compared only with those facing roughly its
+    way; one whose best costs more than facing away would is compared with all."""
+    pick = np.empty(len(cf), np.int64)
+    if not len(cf):
+        return pick
+    mid = cc[use].mean(0)
+
+    def search(rows: np.ndarray, among: np.ndarray) -> np.ndarray:
+        n, c = nc[among].astype(np.float32), (cc[among] - mid).astype(np.float32)
+        off, sq = (n * c).sum(1), (c * c).sum(1)
+        cost = np.empty(len(rows), np.float32)
+        step = max(1, 4_000_000 // len(among))
+        for i in range(0, len(rows), step):
+            r = rows[i:i + step]
+            q = (cf[r] - mid).astype(np.float32)
+            d = np.abs(q @ n.T - off)
+            far = (q * q).sum(1)[:, None] + sq - 2 * (q @ c.T)
+            d += 0.25 * np.sqrt(np.maximum(far, 0, out=far), out=far)
+            d += size * (1 - nf[r].astype(np.float32) @ n.T)
+            at = d.argmin(1)
+            pick[r] = among[at]
+            cost[i:i + step] = d[np.arange(len(r)), at]
+        return cost
+
+    axis = np.abs(nf).argmax(1)
+    side = np.where(nf[np.arange(len(nf)), axis] < 0, -1.0, 1.0)
+    again = []
+    for k in range(3):
+        for s in (-1.0, 1.0):
+            rows = np.flatnonzero((axis == k) & (side == s))
+            if not len(rows):
+                continue
+            among = use[nc[use, k] * s >= _TOWARD]
+            if not len(among):
+                again.append(rows)
+                continue
+            again.append(rows[search(rows, among) > size * _AWAY])
+    rest = np.concatenate(again)
+    if len(rest):
+        search(rest, use)
+    return pick
+
+
 def facade(fine: Piece, coarse: Piece, size: float) -> Piece:
     """`fine` (a level drawn in the game with tiled detail textures, which are not read) laid with the picture of
     `coarse` (its own baked look): each triangle takes the coarse triangle that faces the same way and lies
@@ -598,22 +650,7 @@ def facade(fine: Piece, coarse: Piece, size: float) -> Piece:
     nf = np.cross(fb - fa, fcn - fa)
     nf /= np.maximum(np.linalg.norm(nf, axis=1, keepdims=True), 1e-12)
     cf = (fa + fb + fcn) / 3
-    # Distance from the fine triangle's centre to the coarse triangle's plane and centre, and a penalty of the
-    # model's size for facing another way (as matrix products: a landmark has 100,000 fine triangles).
-    pick = np.empty(len(ff), np.int64)
-    mid = pc.mean(0) if len(pc) else np.zeros(3)
-    use = np.flatnonzero(keep) if keep.any() else np.arange(len(fc))
-    nk, ck = nc[use].astype(np.float32), (cc[use] - mid).astype(np.float32)
-    off, sq = (nk * ck).sum(1), (ck * ck).sum(1)
-    fk, nfk = (cf - mid).astype(np.float32), nf.astype(np.float32)
-    step = max(1, 4_000_000 // max(len(use), 1))
-    for i in range(0, len(ff), step):
-        q = fk[i:i + step]
-        d = np.abs(q @ nk.T - off)
-        far = (q * q).sum(1)[:, None] + sq - 2 * (q @ ck.T)
-        d += 0.25 * np.sqrt(np.maximum(far, 0, out=far), out=far)
-        d += size * (1 - nfk[i:i + step] @ nk.T)
-        pick[i:i + step] = use[d.argmin(1)]
+    pick = _nearest_wall(cf, nf, cc, nc, np.flatnonzero(keep) if keep.any() else np.arange(len(fc)), size)
     # Each corner's barycentric place on the picked triangle's plane, clamped into it.
     corners = pf[ff].reshape(-1, 3)
     t = np.repeat(pick, 3)
