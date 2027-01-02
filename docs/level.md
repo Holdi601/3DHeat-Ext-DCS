@@ -91,9 +91,9 @@ thinner mesh (`--cell 50`) or `--force`.
 the program uses for a big theatre when you pick it in the window.
 
 - **Ground where units are:** within 2 km of every place the missions of your install
-  put a vehicle or a static object or send a vehicle to, within 2 km of an airfield, and
-  along roads and towns, the ground stays within about 0.2 m of the game's. Tanks
-  stand on it. `--used` adds the places of your own missions or matches.
+  put a vehicle or a static object or send a vehicle to, and within 2 km of an airfield,
+  the ground stays within about 0.1 m of the game's. Tanks stand on it. Roads and
+  towns are kept 25 times nearer to the game's ground than the open land. `--used` adds the places of your own missions or matches.
 - **Ground elsewhere:** airfields and runways keep the game's own triangles. Everywhere else
   vertices are joined block by block, 50 m to 1,600 m wide: a block is as large as
   one vertex can stand for its ground within a tolerance. Mountains, shores, roads and towns stay fine; open desert

@@ -118,7 +118,8 @@ def ground(surface: Surface5, name: str, room: float, *, region=None, seabed=Fal
         got = glb.size(level.parts())
         say(f"  ground: {level.triangle_count:,} triangles, {got / 1e6:.0f} MB, "
             + (f"thinned where that moves it less than about {tolerance:.2g} m "
-               f"({min(g.tight, tolerance):.2g} m near ground units, roads and towns)" if tolerance > 0 else "the game's own"))
+               f"({min(g.tight, tolerance):.2g} m near ground units, "
+               f"{min(max(adaptive.ROAD, tolerance / adaptive.ROADS, g.tight), tolerance):.2g} m on roads and in towns)" if tolerance > 0 else "the game's own"))
         if got <= room * 1.02 or tolerance < 0:
             break
         want = int(want * room / got * 0.98)

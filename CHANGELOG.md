@@ -22,8 +22,8 @@
 - `level --max-gb`: a whole big theatre in a size that loads (docs/level.md). Airfields keep the game's own triangles,
   mountains, shores and towns stay fine, flat desert is thinned; buildings and big things first, then what is near an
   airfield. The program uses it for the theatres it used to thin to 50 m everywhere.
-- `--max-gb` holds the ground to about 0.2 m within 2 km of ground units' places (every mission of the install; more
-  with `--used`) and of airfields, and along roads and towns. Where a 50 m block is too coarse for that the game's own
+- `--max-gb` holds the ground to about 0.1 m within 2 km of ground units' places (every mission of the install; more
+  with `--used`) and of airfields, and keeps roads and towns 25 times nearer to it than the open land. Where a 50 m block is too coarse for that the game's own
   vertices stay.
 - Rivers and lakes on Sinai and Iraq lie as high as their banks. The game marks them like the sea, so the Nile and the
   Tigris were drawn at sea level, up to 60 m below the land.
