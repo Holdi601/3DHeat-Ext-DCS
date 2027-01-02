@@ -106,9 +106,9 @@ def objects(t, region, trees: bool, airfields: list, most: int = MOST, say=lambd
 
 
 def ground(surface: Surface5, name: str, room: float, *, region=None, seabed=False, water=True, airfields=(),
-           progress=None, say=lambda m: None) -> tuple[Level, float]:
-    """The ground in at most about `room` bytes, and the tolerance (m) it took."""
-    g = adaptive.Ground(surface, region=region, seabed=seabed, water=water, zones=airfields)
+           used=None, progress=None, say=lambda m: None) -> tuple[Level, float]:
+    """The ground in at most about `room` bytes, and the tolerance (m) it took. `used`: places of ground units."""
+    g = adaptive.Ground(surface, region=region, seabed=seabed, water=water, zones=airfields, used=used)
     g.measure(progress)
     want = int(room / VERTEX)
     level, tolerance = Level(name), -1.0
@@ -117,8 +117,8 @@ def ground(surface: Surface5, name: str, room: float, *, region=None, seabed=Fal
         level = g.build(name, tolerance, progress)
         got = glb.size(level.parts())
         say(f"  ground: {level.triangle_count:,} triangles, {got / 1e6:.0f} MB, "
-            + (f"thinned where that moves it less than about {tolerance:.2g} m" if tolerance > 0 else
-               f"in blocks of {adaptive.BASE:g} m"))
+            + (f"thinned where that moves it less than about {tolerance:.2g} m "
+               f"({min(g.tight, tolerance):.2g} m near ground units, roads and towns)" if tolerance > 0 else "the game's own"))
         if got <= room * 1.02 or tolerance < 0:
             break
         want = int(want * room / got * 0.98)

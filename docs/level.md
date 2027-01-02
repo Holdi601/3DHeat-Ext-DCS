@@ -10,7 +10,7 @@ heat3d-dcs-maps level <theatre> -o <folder> [--dcs FOLDER] [--name NAME]
                       [--around LAT LON KM | --bounds X0 Z0 X1 Z1] [--cell M]
                       [--seabed] [--no-water] [--objects models|boxes|none]
                       [--no-trees] [--no-buildings] [--force]
-                      [--max-gb GB [--max-placed N]]
+                      [--max-gb GB [--max-placed N] [--used PATH]]
                       [--projection LON0 FE FN]
 ```
 
@@ -53,6 +53,7 @@ A region of the same synthetic theatre, by DCS metres:
 | `--no-buildings` | off | the same as `--objects none` |
 | `--max-gb GB` | off | a whole theatre in at most about this many GB ([Size](#a-whole-theatre-that-loads)); 1.8 is what the program's own window uses for the big ones |
 | `--max-placed N` | `20000000` | with `--max-gb`: how many placed things at most |
+| `--used PATH` | | with `--max-gb`: more places of ground units, where the ground stays right: a folder of missions (`.miz`) or a table of `x`, `z` in DCS metres. Can be given more than once |
 | `--force` | off | export a very large map whole at full detail |
 | `--projection LON0 FE FN` | the theatre's | Transverse Mercator constants for a theatre this tool does not know ([fit](fit.md)) |
 
@@ -89,7 +90,11 @@ thinner mesh (`--cell 50`) or `--force`.
 `--max-gb` makes a whole theatre fit a size instead of failing at it. It is what
 the program uses for a big theatre when you pick it in the window.
 
-- **Ground:** airfields and runways keep the game's own triangles. Everywhere else
+- **Ground where units are:** within 2 km of every place the missions of your install
+  put a vehicle or a static object or send a vehicle to, within 2 km of an airfield, and
+  along roads and towns, the ground stays within about 0.2 m of the game's. Tanks
+  stand on it. `--used` adds the places of your own missions or matches.
+- **Ground elsewhere:** airfields and runways keep the game's own triangles. Everywhere else
   vertices are joined block by block, 50 m to 1,600 m wide: a block is as large as
   one vertex can stand for its ground within a tolerance. Mountains, shores, roads and towns stay fine; open desert
   gets a few large triangles. How far off that is, is in the `.json` (`thinned.off_m`).

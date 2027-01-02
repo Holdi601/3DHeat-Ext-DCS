@@ -56,7 +56,7 @@ usage: heat3d-dcs-maps level [-h] -o OUT [--dcs DCS] [--name NAME] [--cell CELL]
                              [--around LAT LON KM | --bounds X0 Z0 X1 Z1] [--seabed]
                              [--no-water] [--objects {models,boxes,none}] [--no-trees]
                              [--no-buildings] [--class-colours] [--max-gb MAX_GB]
-                             [--max-placed MAX_PLACED] [--force]
+                             [--used PATH] [--max-placed MAX_PLACED] [--force]
                              [--projection LON0 FE FN]
                              theatre
 
@@ -86,6 +86,10 @@ options:
   --max-gb MAX_GB       a whole theatre in at most about this many GB (1.8 loads
                         anywhere the page runs): the ground thinned where nothing is
                         lost, the biggest things and those near airfields kept
+  --used PATH           with --max-gb: more places of ground units, where the ground
+                        stays as the game has it: a folder of missions (.miz) or a
+                        table of x, z in DCS metres (the install's own missions are
+                        always read)
   --max-placed MAX_PLACED
                         with --max-gb: how many placed things at most (default
                         20000000)

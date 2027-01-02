@@ -3,7 +3,7 @@ A whole theatre's ground within a size budget: fine where it matters, coarse whe
 
 One cell size for a whole theatre (`level.cluster`) spends most of its triangles on flat desert and still ruins every
 runway. Here every vertex is moved to one per block, as there, but the blocks differ in size (`BASE` metres times a
-power of two): a block is as large as its one vertex can still stand for the ground there within a tolerance, and the
+power of two; where even that is too coarse, the game's own vertices stay): a block is as large as its one vertex can still stand for the ground there within a tolerance, and the
 tolerance is the one that meets the budget. Moving vertices alone never opens a crack between a large block and a small
 one.
 
@@ -13,6 +13,10 @@ one.
 - The line where two kinds of ground meet (a shore, the edge of a road, a town or inland water) counts as an upright
   plane, so the line stays where it is (`EDGE`).
 - Airfields (their taxiway files' boxes, `MARGIN` metres around) and runways keep the game's own triangles.
+- Where ground units are (`used`: places from missions and matches) and within `NEAR` metres of them and of airfields, and
+  along roads and towns (`ROADS`), no block is more than `TIGHT` metres off, whatever the rest takes: a tank there stands
+  on the ground. Where a block of `BASE` metres is too coarse for that, the game's own vertices stay. What the budget
+  leaves goes to the rest.
 - The land and the flat sea share their blocks, so the shore of one is the shore of the other. A river or a lake lies
   as high as its banks (`level.water_level`): laid at sea level it would pull the banks down with it.
 
@@ -35,9 +39,19 @@ BASE = 50.0
 STEPS = 5
 #: Metres around an airfield's points that keep the game's own triangles.
 MARGIN = 400.0
+#: How far (m) round the places ground units use, and round roads and towns, the ground stays within `TIGHT` metres.
+NEAR, ROADS = 2000.0, 500.0
+TIGHT = 0.2
+#: The cells (m) those places are noted in.
+USE = 250.0
+#: The most (m) a block anywhere may be off while there is another way to save.
+FAR = 25.0
+#: A smallest block less than this (m) off is not worth noting.
+LEAST = 0.02
 #: How much a metre a shore or a road's edge moves sideways counts against a metre the ground moves up or down, squared.
 EDGE = 0.02
 FEATURES = tuple(CLASSES.index(c) for c in ("road", "rail", "town", "water"))
+LIVED = tuple(CLASSES.index(c) for c in ("road", "town"))
 RUNWAY = CLASSES.index("runway")
 #: How strongly a block's vertex is drawn to the middle of those it replaces, where the planes leave it free (flat ground).
 HOLD = 1e-3
@@ -118,12 +132,62 @@ def _cost(q: np.ndarray, p: np.ndarray) -> np.ndarray:
     return np.maximum(_moved(q, p)[:, 9], 0.0)
 
 
+class _Places:
+    """Cells of `USE` metres that hold places, and the discs round them."""
+
+    def __init__(self) -> None:
+        self._cells: list[np.ndarray] = []
+
+    def add(self, xz: np.ndarray) -> None:
+        if len(xz):
+            self._cells.append(np.unique(np.floor(np.asarray(xz, float) / USE).astype(np.int32), axis=0))
+
+    def box(self, x0: float, z0: float, x1: float, z1: float) -> None:
+        a = np.stack(np.meshgrid(np.arange(x0, x1 + USE, USE), np.arange(z0, z1 + USE, USE), indexing="ij"), -1)
+        self.add(a.reshape(-1, 2))
+
+    def near(self, radius: float) -> Callable[[np.ndarray, np.ndarray], np.ndarray]:
+        """Whether points (x, z) lie within about `radius` metres of the places."""
+        if not self._cells:
+            return lambda x, z: np.zeros(len(x), bool)
+        c = np.concatenate(self._cells)
+        r = int(np.ceil(radius / USE))
+        lo = c.min(0) - r - 1
+        here = np.zeros(c.max(0) - lo + r + 2, bool)
+        here[tuple((c - lo).T)] = True
+        out = np.zeros_like(here)
+        for d in range(-r, r + 1):
+            w = int(np.sqrt(r * r - d * d))
+            row = here[max(-d, 0):len(here) - max(d, 0)]
+            run = np.zeros((len(row), row.shape[1] + 2 * w + 1), np.int32)
+            run[:, w + 1:w + 1 + row.shape[1]] = np.cumsum(row, axis=1)
+            run[:, w + 1 + row.shape[1]:] = run[:, [w + row.shape[1]]]
+            out[max(d, 0):len(here) - max(-d, 0)] |= run[:, 2 * w + 1:] > run[:, :-2 * w - 1]
+        shape = np.array(out.shape)
+
+        def holds(x: np.ndarray, z: np.ndarray) -> np.ndarray:
+            i = np.floor(np.stack([x, z], 1) / USE).astype(np.int64) - lo
+            inside = ((i >= 0) & (i < shape)).all(1)
+            got = np.zeros(len(i), bool)
+            got[inside] = out[tuple(i[inside].T)]
+            return got
+        return holds
+
+
 class Ground:
     """A theatre's ground and sea, thinned to a number of vertices."""
 
     def __init__(self, surface: Surface5, *, region: Region | None = None, seabed: bool = False, water: bool = True,
-                 zones: Iterable[tuple[float, float, float, float]] = ()):
+                 zones: Iterable[tuple[float, float, float, float]] = (), used: np.ndarray | None = None):
+        zones = list(zones)
         self.surface = surface
+        #: Where ground units are (with the airfields), and the roads and towns: `measure` adds those.
+        self.used, self.roads = _Places(), _Places()
+        if used is not None:
+            self.used.add(np.asarray(used)[:, :2])
+        for zone in zones:
+            self.used.box(*zone)
+        self.tight = TIGHT
         self.region = region
         self.seabed = seabed
         self.water = water
@@ -132,9 +196,11 @@ class Ground:
         self.batches = self._batches()
         self._rim = rim.of_surface(surface, SEA)
         self._kept = 0  # vertices kept as they are
-        #: Per size (doublings 1..STEPS): the blocks' keys, and how far off a plane each is (never less than a part).
+        #: Per size (doublings 0..STEPS): the blocks' keys, how far off a plane each is (never less than a part) and its
+        #: rank (2 near ground units, 1 near roads and towns, 0 elsewhere). Of the smallest only those off at all.
         self.keys: list[np.ndarray] = []
         self.off: list[np.ndarray] = []
+        self.rank: list[np.ndarray] = []
         self.exact = np.zeros(0, np.int64)
         self._cls: list[np.ndarray] = []
 
@@ -225,7 +291,7 @@ class Ground:
 
     def measure(self, progress: Callable[[int, int], None] | None = None) -> None:
         """How far off a plane every block of every size is."""
-        found: list[list[tuple]] = [[] for _ in range(STEPS)]
+        found: list[list[tuple]] = [[] for _ in range(STEPS + 1)]
         exact_cells = []
         self._cls, self._kept = [], 0
         for i in range(len(self.batches)):
@@ -236,6 +302,7 @@ class Ground:
             at = np.flatnonzero(used)
             if not len(at):
                 continue
+            self.roads.add(p[tri[use & ~sea & np.isin(cls, LIVED)].ravel()][:, [0, 2]])
             q, mid, quad, area, _river = self._shape(p, tri, sea, use, cls, deep)
             q, quad, area, exact = q[at], quad[at], area[at], exact[at]
             ix, iz = self._cells(p[at])
@@ -243,7 +310,7 @@ class Ground:
             if exact.any():
                 exact_cells.append(np.unique(self._key(ix[exact], iz[exact], 0)))
             base = self._key(ix, iz, 0)
-            for k in range(1, STEPS + 1):
+            for k in range(STEPS + 1):
                 keys, first, inv = np.unique(self._key(ix, iz, k), return_index=True, return_inverse=True)
                 inv = inv.reshape(-1)
                 n = len(keys)
@@ -254,32 +321,60 @@ class Ground:
                 off = np.sqrt(_cost(block, _best(block, mean, BASE * 2**k)) / np.maximum(np.bincount(inv, area, n), 1e-6))
                 off[count == 1] = 0.0  # one vertex alone stays where it is
                 off[np.bincount(inv, exact, n) > 0] = np.inf
-                if k == 1:
+                if k == 0:
+                    some = (off > LEAST) & np.isfinite(off)  # an airfield's are counted already
+                    found[0].append((keys[some], off[some].astype(np.float32), count[some].astype(np.int64)))
+                elif k == 1:
                     _, one = np.unique(base, return_index=True)
                     parts = np.bincount(inv[one], minlength=n)
-                    found[0].append((keys, off.astype(np.float32), parts.astype(np.int64)))
+                    found[1].append((keys, off.astype(np.float32), parts.astype(np.int64)))
                 else:
-                    found[k - 1].append((keys, off.astype(np.float32)))
+                    found[k].append((keys, off.astype(np.float32)))
         if progress:
             progress(len(self.batches), len(self.batches))
         self.exact = np.unique(np.concatenate(exact_cells)) if exact_cells else np.zeros(0, np.int64)
         self.keys, self.off = [], []
-        for k in range(1, STEPS + 1):
-            rows = found[k - 1]
+        for k in range(STEPS + 1):
+            rows = found[k]
             key = np.concatenate([r[0] for r in rows]) if rows else np.zeros(0, np.int64)
             off = np.concatenate([r[1] for r in rows]) if rows else np.zeros(0, np.float32)
-            if k == 1:
+            if k < 2:
                 n = np.concatenate([r[2] for r in rows]) if rows else np.zeros(0, np.int64)
                 key, off, n = _reduce(key, (off, np.maximum), (n, np.add))
-                self._children = n
+                if k == 0:
+                    self._own = n  # a smallest block's vertices
+                else:
+                    self._children = n
             else:
                 key, off = _reduce(key, (off, np.maximum))
-                # Never less off than a part of it.
+            if k and len(self.keys[-1]):  # never less off than a part of it
                 below, worst = _reduce(self._parent(self.keys[-1]), (self.off[-1], np.maximum))
-                off = np.maximum(off, worst[np.searchsorted(below, key)])
+                at = np.searchsorted(key, below)
+                off[at] = np.maximum(off[at], worst)
             self.keys.append(key)
             self.off.append(off)
-            found[k - 1] = []
+            found[k] = []
+        self.ranks()
+
+    def ranks(self, near: float = NEAR, roads: float = ROADS) -> None:
+        """Every block's rank: of the 100 m blocks by where they are, of a larger one its parts' highest."""
+        half = 1 << (_BITS - 1)
+        used, lived = self.used.near(near), self.roads.near(roads)
+
+        def at(key: np.ndarray) -> np.ndarray:
+            x = (((key >> _BITS) << 1) - half + 1) * BASE
+            z = (((key & ((1 << _BITS) - 1)) << 1) - half + 1) * BASE
+            return np.maximum(used(x, z) * 2, lived(x, z) * 1).astype(np.int8)
+
+        self.rank = [at(self._parent(self.keys[0])), at(self.keys[1])]
+        for k in range(2, STEPS + 1):
+            _, top = _reduce(self._parent(self.keys[k - 1]), (self.rank[-1], np.maximum))
+            self.rank.append(top)
+
+    def _fits(self, k: int, tolerance: float) -> np.ndarray:
+        """Which blocks doubled `k` times may be one vertex."""
+        tight = min(tolerance, self.tight)
+        return self.off[k] <= np.array([tolerance, tight, tight], np.float32)[self.rank[k]]
 
     @staticmethod
     def _parent(key: np.ndarray) -> np.ndarray:
@@ -287,20 +382,26 @@ class Ground:
 
     def count(self, tolerance: float) -> int:
         """About how many vertices are left when blocks may be `tolerance` metres off."""
-        left = self._kept + int(self._children[self.off[0] > tolerance].sum())
-        for k in range(STEPS):
-            fits = self.off[k] <= tolerance
-            if k + 1 < STEPS:
-                up = self.off[k + 1][np.searchsorted(self.keys[k + 1], self._parent(self.keys[k][fits]))]
-                left += int((up > tolerance).sum())
+        left = self._kept + int((self._own[~self._fits(0, tolerance)] - 1).sum())
+        fits = self._fits(1, tolerance)
+        left += int(self._children[~fits].sum())
+        for k in range(1, STEPS + 1):
+            if k < STEPS:
+                up = self._fits(k + 1, tolerance)
+                left += int((~up[np.searchsorted(self.keys[k + 1], self._parent(self.keys[k][fits]))]).sum())
+                fits = up
             else:
                 left += int(fits.sum())
         return left
 
     def tolerance(self, vertices: int) -> float:
-        """The smallest tolerance (m) that leaves at most `vertices` (0: everything fits at `BASE` metres)."""
+        """The smallest tolerance (m) that leaves at most `vertices` (-1: the game's own ground fits). Where even the
+        ground near roads and units alone is too much, `tight` grows with it."""
         if self.count(-1.0) <= vertices:
             return -1.0
+        self.tight = TIGHT
+        while self.count(FAR) > vertices and self.tight < FAR:
+            self.tight *= 1.5
         lo, hi = 1e-3, 1e3
         if self.count(lo) <= vertices:
             return lo
@@ -316,10 +417,13 @@ class Ground:
         """Per vertex, how often its block is doubled; -1 where the game's own vertex stays."""
         size = np.zeros(len(ix), np.int64)
         for k in range(1, STEPS + 1):
-            at = np.searchsorted(self.keys[k - 1], self._key(ix, iz, k))
-            size[self.off[k - 1][at] <= tolerance] = k
+            at = np.searchsorted(self.keys[k], self._key(ix, iz, k))
+            size[self._fits(k, tolerance)[at]] = k
+        key = self._key(ix, iz, 0)
+        if len(self.keys[0]):
+            at = np.minimum(np.searchsorted(self.keys[0], key), len(self.keys[0]) - 1)
+            size[(self.keys[0][at] == key) & ~self._fits(0, tolerance)[at]] = -1
         if len(self.exact):
-            key = self._key(ix, iz, 0)
             at = np.minimum(np.searchsorted(self.exact, key), len(self.exact) - 1)
             size[self.exact[at] == key] = -1
         return size

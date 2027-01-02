@@ -186,7 +186,7 @@ def cmd_level(args) -> int:
 
 def _fill(args, t, name: str, region: Region | None, mode: str, fields_read: list):
     """`--max-gb`: the level that fills the size asked for (`budget`), as `_write` takes it."""
-    from . import budget
+    from . import budget, used
 
     def say(m: str) -> None:
         print(m, flush=True)
@@ -201,12 +201,13 @@ def _fill(args, t, name: str, region: Region | None, mode: str, fields_read: lis
             print(f"{t.name}: the theatre's models not read: {e}", file=sys.stderr)
     whole = min(args.max_gb * 1e9, glb.LIMIT)
     room = max(whole - glb.size([], kinds), whole * budget.GROUND)
+    units = used.places(t.name, _dcs(args), args.used or (), say)
     with Surface5(t.surface) as s:
         level, tolerance = budget.ground(s, name, room, region=region, seabed=args.seabed, water=not args.no_water,
-                                         airfields=zones, progress=_progress(), say=say)
+                                         airfields=zones, used=units, progress=_progress(), say=say)
     how = {"parts": level.parts(), "cell": 0, "buildings_in": bool(kinds), "objects_in": bool(kinds),
            "trees_in": any(k.prefix == "plants" for k in kinds),
-           "thinned": {"max_gb": args.max_gb, "off_m": round(max(tolerance, 0.0), 3), "blocks_m": [50, 1600],
+           "thinned": {"max_gb": args.max_gb, "off_m": round(max(tolerance, 0.0), 3), "blocks_m": [50, 1600], "used_places": len(units),
                        "whole": "runways and airfields: the game's own triangles"}}
     return level, kinds, objects, None, how
 
@@ -624,6 +625,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-gb", type=float, default=0.0,
                    help="a whole theatre in at most about this many GB (1.8 loads anywhere the page runs): the ground "
                    "thinned where nothing is lost, the biggest things and those near airfields kept")
+    p.add_argument("--used", action="append", metavar="PATH",
+                   help="with --max-gb: more places of ground units, where the ground stays as the game has it: a folder "
+                   "of missions (.miz) or a table of x, z in DCS metres (the install's own missions are always read)")
     p.add_argument("--max-placed", type=int, default=20_000_000,
                    help="with --max-gb: how many placed things at most (default 20000000)")
     p.add_argument("--force", action="store_true", help="export a very large map whole at full detail")

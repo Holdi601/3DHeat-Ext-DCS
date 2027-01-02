@@ -205,3 +205,45 @@ def test_the_frame_round_the_land_is_left_out(monkeypatch):
     lv = level.build(s, "T")
     assert max(q.positions[:, 0].max() for q in lv.ground) == 80_000
     assert sum(len(q.triangles) for q in lv.ground) == (~lake).sum() + 2
+
+
+def _worst(lv, x, z):
+    """How far the level's ground is off `height` at the points, by the triangle over each."""
+    best = np.full(len(x), np.inf)
+    for q in lv.ground:
+        a, b, c = (q.positions[q.triangles[:, i]].astype(float) for i in range(3))
+        det = (b[:, 0] - a[:, 0]) * (c[:, 2] - a[:, 2]) - (c[:, 0] - a[:, 0]) * (b[:, 2] - a[:, 2])
+        for i in range(len(x)):
+            u = ((x[i] - a[:, 0]) * (c[:, 2] - a[:, 2]) - (c[:, 0] - a[:, 0]) * (z[i] - a[:, 2])) / det
+            v = ((b[:, 0] - a[:, 0]) * (z[i] - a[:, 2]) - (x[i] - a[:, 0]) * (b[:, 2] - a[:, 2])) / det
+            on = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6)
+            if on.any():
+                y = a[on, 1] + u[on] * (b[on, 1] - a[on, 1]) + v[on] * (c[on, 1] - a[on, 1])
+                best[i] = min(best[i], np.abs(y - height(x[i], z[i])).min())
+    return best
+
+
+def test_the_ground_is_right_where_ground_units_are():
+    # A whole theatre in 2 GB left a tank 1 to 3 m in or above the ground (2027-01-02).
+    tiles = [tile(6400, 0), tile(12800, 0)]
+    units = np.array([[9000.0, 3000.0], [9300.0, 3300.0]])
+    x, z = (v.ravel() for v in np.meshgrid(np.arange(8000.0, 10_001, 100), np.arange(2000.0, 4001, 100)))
+    plain, kept = (_level(tiles, 0.45, used=u)[1] for u in (None, units))
+    assert np.percentile(_worst(plain, x, z), 90) > 1
+    assert _worst(kept, x, z).max() < 0.5
+    size = [sum(len(q.positions) for q in lv.ground) for lv in (plain, kept)]
+    assert size[1] < 1.1 * size[0]  # paid for by the ground further away
+
+
+def test_the_ground_along_a_road_is_right():
+    tiles = [tile(6400, 0, road_z=3000.0), tile(12800, 0)]
+    lv = _level(tiles, 0.45)[1]
+    x = np.arange(7000.0, 12_000, 100)
+    assert _worst(lv, x, np.full(len(x), 3100.0)).max() < 0.5
+
+
+def test_a_budget_too_small_for_all_that_matters_still_holds():
+    tiles = [tile(6400, 0), tile(12800, 0)]
+    g, lv, full = _level(tiles, 0.1, used=np.array([[x, 3000.0] for x in range(6400, 19_000, 500)], float))
+    assert g.tight > adaptive.TIGHT
+    assert sum(len(q.positions) for q in lv.ground) < 0.2 * full

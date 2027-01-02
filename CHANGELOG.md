@@ -6,6 +6,8 @@
   part of the Persian Gulf. Extract your maps again to get it.
 - **The very big maps load.** Sinai, Afghanistan and Iraq come out below 2 GB, with their towns, trees and airfields.
   Iraq was too big to open before.
+- **Ground units stand on the ground on the very big maps too.** The ground is finest where missions put vehicles,
+  round airfields and along roads and towns; the empty desert pays for it.
 - **The Nile and the Tigris lie between their banks.** They were drawn up to 60 m too low.
 - **No more black or blue land at the edge of a map.** Where the game has no picture of the ground (the west of Kola,
   the south of Iraq), the land takes the colour of the land beside it.
@@ -20,6 +22,9 @@
 - `level --max-gb`: a whole big theatre in a size that loads (docs/level.md). Airfields keep the game's own triangles,
   mountains, shores and towns stay fine, flat desert is thinned; buildings and big things first, then what is near an
   airfield. The program uses it for the theatres it used to thin to 50 m everywhere.
+- `--max-gb` holds the ground to about 0.2 m within 2 km of ground units' places (every mission of the install; more
+  with `--used`) and of airfields, and along roads and towns. Where a 50 m block is too coarse for that the game's own
+  vertices stay.
 - Rivers and lakes on Sinai and Iraq lie as high as their banks. The game marks them like the sea, so the Nile and the
   Tigris were drawn at sea level, up to 60 m below the land.
 - A whole theatre's model pictures are made small enough to leave the ground's picture its own size in the viewer.
